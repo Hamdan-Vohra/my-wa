@@ -1,0 +1,130 @@
+// Business Automation — control plane (database: wa_akg_business).
+// Changes here need a new SQL file in prisma/business/control-migrations (see scripts/business-db.ts header).
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../src/generated/business-control"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("BUSINESS_DATABASE_URL")
+}
+
+enum TenantStatus {
+  PROVISIONING
+  ACTIVE
+  PAUSED
+  FAILED
+  ARCHIVED
+}
+
+enum BusinessStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum RunKind {
+  CREATE_TENANT
+  ADD_BUSINESS
+  MIGRATE
+  DROP_TENANT
+}
+
+enum RunStatus {
+  PENDING
+  RUNNING
+  OK
+  FAILED
+}
+
+model Tenant {
+  id            String       @id @default(cuid())
+  slug          String       @unique @db.VarChar(30)
+  name          String       @db.VarChar(120)
+  status        TenantStatus @default(PROVISIONING)
+  dbName        String       @unique @db.VarChar(64)
+  dbUser        String       @unique @db.VarChar(32)
+  dbPasswordEnc String       @db.Text
+  schemaVersion Int          @default(0)
+  timezone      String       @default("Asia/Karachi") @db.VarChar(64)
+  currency      String       @default("PKR") @db.Char(3)
+  contactName   String?      @db.VarChar(120)
+  contactPhone  String?      @db.VarChar(32)
+  contactEmail  String?      @db.VarChar(191)
+  notes         String?      @db.Text
+  lastError     String?      @db.Text
+  createdBy     String       @db.VarChar(191) // wa_akg User.id (cross-database, no FK)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  sessions   TenantSession[]
+  businesses Business[]
+  runs       ProvisioningRun[]
+
+  @@map("tenants")
+}
+
+model TenantSession {
+  id          String   @id @default(cuid())
+  tenantId    String
+  waSessionId String   @unique @db.VarChar(191) // wa_akg Session.sessionId; a session belongs to one tenant
+  label       String?  @db.VarChar(120)
+  createdAt   DateTime @default(now())
+
+  tenant     Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  businesses Business[]
+
+  @@index([tenantId])
+  @@map("tenant_sessions")
+}
+
+model Business {
+  id              String         @id @default(cuid())
+  tenantId        String
+  tenantSessionId String
+  businessType    String         @db.VarChar(40) // registry key, e.g. SPORTS_BOOKING
+  name            String         @db.VarChar(120)
+  slug            String         @db.VarChar(40)
+  entryCode       String         @db.VarChar(20) // wa.me deep-link code, unique per WhatsApp session
+  status          BusinessStatus @default(ACTIVE)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  tenant        Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenantSession TenantSession @relation(fields: [tenantSessionId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, slug])
+  @@unique([tenantSessionId, entryCode])
+  @@map("businesses")
+}
+
+model ProvisioningRun {
+  id         String    @id @default(cuid())
+  tenantId   String
+  businessId String?
+  kind       RunKind
+  status     RunStatus @default(PENDING)
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  tenant Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  steps  ProvisioningStep[]
+
+  @@index([tenantId, startedAt])
+  @@map("provisioning_runs")
+}
+
+model ProvisioningStep {
+  id      String    @id @default(cuid())
+  runId   String
+  stepKey String    @db.VarChar(60)
+  status  RunStatus @default(PENDING)
+  message String?   @db.Text
+  at      DateTime  @default(now())
+
+  run ProvisioningRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, stepKey])
+  @@map("provisioning_steps")
+}

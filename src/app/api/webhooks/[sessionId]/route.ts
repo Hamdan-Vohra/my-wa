@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData } from "@/lib/api-auth";
 
 export async function GET(
     request: NextRequest,
@@ -14,7 +14,7 @@ export async function GET(
     const { sessionId } = await params;
 
     // Verify access to session
-    const hasAccess = await canAccessSession(user.id, user.role, sessionId);
+    const hasAccess = await canReadSessionData(user.id, user.role, sessionId);
     if (!hasAccess) {
         return NextResponse.json({ status: false, message: "Forbidden - Cannot access this session", error: "Forbidden - Cannot access this session" }, { status: 403 });
     }
@@ -62,7 +62,7 @@ export async function POST(
 
     const { sessionId } = await params;
 
-    const hasAccess = await canAccessSession(user.id, user.role, sessionId);
+    const hasAccess = await canReadSessionData(user.id, user.role, sessionId);
     if (!hasAccess) {
         return NextResponse.json({ status: false, message: "Forbidden - Cannot access this session", error: "Forbidden - Cannot access this session" }, { status: 403 });
     }

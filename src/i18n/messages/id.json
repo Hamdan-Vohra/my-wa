@@ -57,6 +57,7 @@
       "messaging": "Pesan",
       "contacts": "Kontak",
       "automation": "Otomasi",
+      "business": "Bisnis",
       "developer": "Developer",
       "administration": "Administrasi"
     },
@@ -82,7 +83,8 @@
       "users": "Pengguna",
       "settings": "Pengaturan",
       "systemMonitor": "Monitor Sistem",
-      "notifications": "Notifikasi"
+      "notifications": "Notifikasi",
+      "businessAutomation": "Otomasi Bisnis"
     }
   },
   "notifications": {
@@ -235,7 +237,11 @@
       "noActiveTitle": "Tidak Ada Sesi Aktif",
       "noActiveDescription": "Silakan pilih sesi WhatsApp dari bilah navigasi atas untuk mengakses fitur ini.",
       "noSessionsYet": "Anda belum memiliki sesi.",
-      "createSession": "Buat Sesi"
+      "createSession": "Buat Sesi",
+      "businessTitle": "Dikelola oleh Otomasi Bisnis",
+      "businessDescription": "Sesi ini milik sebuah bisnis. Obrolan, kontak, dan grupnya bersifat privat untuk bisnis tersebut dan tidak ditampilkan di sini.",
+      "privateTitle": "Data sesi privat",
+      "privateDescription": "Obrolan, kontak, dan grup hanya terlihat oleh pemilik sesi dan orang yang diberi akses."
     },
     "selector": {
       "label": "Sesi:",

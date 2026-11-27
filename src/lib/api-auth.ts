@@ -73,10 +73,14 @@ export {
     hasRole,
     isAdmin,
     canAccessSession,
+    canReadSessionData,
+    canUseSessionMessaging,
+    getSessionMode,
+    SESSION_MODE,
     isSessionOwner,
     getAccessibleSessions
 } from "./session-access";
-export type { Role } from "./session-access";
+export type { Role, SessionMode } from "./session-access";
 
 /**
  * Generate a cryptographically secure API key

@@ -72,6 +72,57 @@ export async function canAccessSession(userId: string, userRole: string, session
     return !!sharedAccess;
 }
 
+export const SESSION_MODE = {
+    PERSONAL: "PERSONAL",
+    BUSINESS: "BUSINESS",
+} as const;
+
+export type SessionMode = typeof SESSION_MODE[keyof typeof SESSION_MODE];
+
+async function findSessionForAccess(sessionId: string) {
+    return prisma.session.findFirst({
+        where: { OR: [{ id: sessionId }, { sessionId }] },
+        select: { id: true, userId: true, mode: true },
+    });
+}
+
+async function isOwnerOrShared(userId: string, session: { id: string; userId: string }): Promise<boolean> {
+    if (session.userId === userId) return true;
+    const shared = await prisma.sessionAccess.findUnique({
+        where: { sessionId_userId: { sessionId: session.id, userId } },
+        select: { id: true },
+    });
+    return !!shared;
+}
+
+/**
+ * Raw WhatsApp data: chats, messages, contacts, groups, labels, media, broadcast,
+ * scheduled messages, webhook logs, sending to arbitrary JIDs.
+ * - BUSINESS sessions: denied for everyone (tenant data lives only in the tenant DB).
+ * - PERSONAL sessions: owner or shared users only. SUPERADMIN has NO bypass here.
+ */
+export async function canReadSessionData(userId: string, _userRole: string, sessionId: string): Promise<boolean> {
+    const session = await findSessionForAccess(sessionId);
+    if (!session || session.mode === SESSION_MODE.BUSINESS) return false;
+    return isOwnerOrShared(userId, session);
+}
+
+/**
+ * Generic messaging automation (auto-replies): disabled on BUSINESS sessions,
+ * otherwise the normal session access rules apply (SUPERADMIN included).
+ */
+export async function canUseSessionMessaging(userId: string, userRole: string, sessionId: string): Promise<boolean> {
+    const session = await findSessionForAccess(sessionId);
+    if (!session || session.mode === SESSION_MODE.BUSINESS) return false;
+    if (isAdmin(userRole)) return true;
+    return isOwnerOrShared(userId, session);
+}
+
+export async function getSessionMode(sessionId: string): Promise<SessionMode | null> {
+    const session = await findSessionForAccess(sessionId);
+    return (session?.mode as SessionMode) ?? null;
+}
+
 /**
  * Check if user is the actual owner of a session (not just shared access)
  * Used for protecting management endpoints (e.g. granting/revoking access)
@@ -99,6 +150,18 @@ export async function isSessionOwner(userId: string, userRole: string, sessionId
  * - Others see only their own + shared
  */
 export async function getAccessibleSessions(userId: string, userRole: string) {
+    const sessions = await listAccessibleSessions(userId, userRole);
+    if (sessions.length === 0) return sessions;
+    // Which of these sessions may this user read raw WhatsApp data from (see canReadSessionData)?
+    const shared = await prisma.sessionAccess.findMany({ where: { userId }, select: { sessionId: true } });
+    const sharedIds = new Set(shared.map((a) => a.sessionId));
+    return sessions.map((s) => ({
+        ...s,
+        canReadData: s.mode !== SESSION_MODE.BUSINESS && (s.userId === userId || sharedIds.has(s.id)),
+    }));
+}
+
+async function listAccessibleSessions(userId: string, userRole: string) {
     if (isAdmin(userRole)) {
         return prisma.session.findMany({
             orderBy: { createdAt: 'desc' },

@@ -1,5 +1,5 @@
 import { NextResponse, NextRequest } from "next/server";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData } from "@/lib/api-auth";
 import { generateBroadcastCsvTemplate } from "@/lib/broadcast-import";
 
 export async function GET(
@@ -13,7 +13,7 @@ export async function GET(
         }
 
         const { sessionId } = await params;
-        const canAccess = await canAccessSession(user.id, user.role, sessionId);
+        const canAccess = await canReadSessionData(user.id, user.role, sessionId);
         if (!canAccess) {
             return NextResponse.json({ status: false, message: "Forbidden", error: "Forbidden" }, { status: 403 });
         }

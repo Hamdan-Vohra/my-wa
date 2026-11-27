@@ -1,13 +1,20 @@
 "use client";
 
 import { useSession } from "./session-provider";
-import { Bot, QrCode } from "lucide-react";
+import { Bot, QrCode, Building2, ShieldCheck } from "lucide-react";
 import { ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { useTranslations } from "next-intl";
 
-export function SessionGuard({ children }: { children: ReactNode }) {
+/**
+ * access:
+ * - "data" (default): raw WhatsApp data (chats, contacts, groups, sending). Hidden for BUSINESS
+ *   sessions and for sessions the user neither owns nor has been shared (SUPERADMIN included).
+ * - "messaging": generic automation (auto-replies). Hidden for BUSINESS sessions only.
+ * - "manage": session management. Always shown.
+ */
+export function SessionGuard({ children, access = "data" }: { children: ReactNode; access?: "data" | "messaging" | "manage" }) {
     const { sessionId, loading, sessions } = useSession();
     const t = useTranslations("sessions.guard");
 
@@ -36,6 +43,27 @@ export function SessionGuard({ children }: { children: ReactNode }) {
                         </Link>
                     </div>
                 )}
+            </div>
+        );
+    }
+
+    const current = sessions.find((s) => s.sessionId === sessionId);
+    const isBusiness = current?.mode === "BUSINESS";
+    const blocked =
+        (access === "data" && (isBusiness || current?.canReadData === false)) ||
+        (access === "messaging" && isBusiness);
+
+    if (blocked) {
+        const Icon = isBusiness ? Building2 : ShieldCheck;
+        return (
+            <div className="flex h-full flex-col items-center justify-center space-y-4 text-center p-8">
+                <div className="rounded-full bg-primary/10 p-6">
+                    <Icon className="h-12 w-12 text-primary" />
+                </div>
+                <div className="space-y-2 max-w-md">
+                    <h2 className="text-2xl font-bold tracking-tight">{t(isBusiness ? "businessTitle" : "privateTitle")}</h2>
+                    <p className="text-muted-foreground">{t(isBusiness ? "businessDescription" : "privateDescription")}</p>
+                </div>
             </div>
         );
     }

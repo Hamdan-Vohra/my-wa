@@ -10,6 +10,10 @@ interface Session {
     sessionId: string;
     name: string;
     status: string;
+    /** PERSONAL | BUSINESS */
+    mode?: string;
+    /** Whether the current user may read this session's chats/contacts/groups (server-computed) */
+    canReadData?: boolean;
 }
 
 interface SessionContextType {

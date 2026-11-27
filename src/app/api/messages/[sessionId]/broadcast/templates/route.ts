@@ -1,6 +1,6 @@
 import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData } from "@/lib/api-auth";
 import { z } from "zod";
 
 const createTemplateSchema = z.object({
@@ -24,7 +24,7 @@ export async function GET(
         }
 
         const { sessionId } = await params;
-        const canAccess = await canAccessSession(user.id, user.role, sessionId);
+        const canAccess = await canReadSessionData(user.id, user.role, sessionId);
         if (!canAccess) {
             return NextResponse.json({ status: false, message: "Forbidden", error: "Forbidden" }, { status: 403 });
         }
@@ -63,7 +63,7 @@ export async function POST(
         }
 
         const { sessionId } = await params;
-        const canAccess = await canAccessSession(user.id, user.role, sessionId);
+        const canAccess = await canReadSessionData(user.id, user.role, sessionId);
         if (!canAccess) {
             return NextResponse.json({ status: false, message: "Forbidden", error: "Forbidden" }, { status: 403 });
         }
@@ -112,7 +112,7 @@ export async function DELETE(
         }
 
         const { sessionId } = await params;
-        const canAccess = await canAccessSession(user.id, user.role, sessionId);
+        const canAccess = await canReadSessionData(user.id, user.role, sessionId);
         if (!canAccess) {
             return NextResponse.json({ status: false, message: "Forbidden", error: "Forbidden" }, { status: 403 });
         }

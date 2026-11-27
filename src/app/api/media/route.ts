@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { readdir, stat, unlink } from "fs/promises";
 import path from "path";
 import { existsSync } from "fs";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData, SESSION_MODE } from "@/lib/api-auth";
 import { prisma } from "@/lib/prisma";
 
 // Media directory — private, NOT in public/
@@ -38,17 +38,13 @@ export async function GET(request: NextRequest) {
 
         const isSuperAdmin = user.role === "SUPERADMIN";
 
-        // Get sessions with owner info
-        const sessions = isSuperAdmin
-            ? await prisma.session.findMany({
-                include: { user: { select: { id: true, name: true, email: true } } },
-                orderBy: { createdAt: "desc" },
-            })
-            : await prisma.session.findMany({
-                where: { userId: user.id },
-                include: { user: { select: { id: true, name: true, email: true } } },
-                orderBy: { createdAt: "desc" },
-            });
+        // Get sessions with owner info. Media is private WhatsApp data: everyone,
+        // SUPERADMIN included, sees only their own PERSONAL sessions' files.
+        const sessions = await prisma.session.findMany({
+            where: { userId: user.id, mode: SESSION_MODE.PERSONAL },
+            include: { user: { select: { id: true, name: true, email: true } } },
+            orderBy: { createdAt: "desc" },
+        });
 
         // Map sessionId -> session with owner
         const sessionMap = new Map(sessions.map(s => [s.sessionId, {
@@ -67,7 +63,7 @@ export async function GET(request: NextRequest) {
                 if (isSuperAdmin) ownedFiles.push({ name, parsed: null });
                 continue;
             }
-            if (isSuperAdmin || sessionMap.has(parsed.sessionId)) {
+            if (sessionMap.has(parsed.sessionId)) {
                 ownedFiles.push({ name, parsed });
             }
         }
@@ -178,7 +174,7 @@ export async function DELETE(request: NextRequest) {
                     continue;
                 }
             } else {
-                const canAccess = await canAccessSession(user.id, user.role, parsed.sessionId);
+                const canAccess = await canReadSessionData(user.id, user.role, parsed.sessionId);
                 if (!canAccess) {
                     errors.push(`Forbidden: ${filename}`);
                     failed++;

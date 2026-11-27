@@ -50,6 +50,18 @@ app.prepare().then(async () => {
   // Run runtime database migrations directly on application start
   await runAutoMigration();
 
+  // Business Automation: create/upgrade the control plane and tenant databases (non-fatal)
+  if (process.env.BUSINESS_AUTOMATION_ENABLED !== "false") {
+    try {
+      const { migrateAll } = await import("../modules/business/db/provisioner");
+      const result = await migrateAll();
+      const failed = result.tenants.filter((t) => t.error);
+      if (failed.length) logger.warn("Business", `Tenant migrations failed for: ${failed.map((t) => t.slug).join(", ")}`);
+    } catch (err) {
+      logger.error("Business", "Business database migration failed (Business Automation unavailable):", err);
+    }
+  }
+
   const server = createServer(async (req, res) => {
     try {
       if (!req.url) return;

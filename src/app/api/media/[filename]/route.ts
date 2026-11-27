@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { readFile } from "fs/promises";
 import path from "path";
 import { existsSync } from "fs";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData } from "@/lib/api-auth";
 
 // Media directory — private, NOT in public/
 const MEDIA_DIR = path.join(process.cwd(), "data", "media");
@@ -47,7 +47,7 @@ export async function GET(
                 return NextResponse.json({ status: false, message: "Forbidden - Invalid media identifier", error: "Forbidden" }, { status: 403 });
             }
         } else {
-            const canAccess = await canAccessSession(user.id, user.role, sessionId);
+            const canAccess = await canReadSessionData(user.id, user.role, sessionId);
             if (!canAccess) {
                 return NextResponse.json({ status: false, message: "Forbidden - Cannot access this session's media", error: "Forbidden - Cannot access this session's media" }, { status: 403 });
             }

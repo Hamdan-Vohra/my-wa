@@ -241,7 +241,7 @@ export default function AutoReplyPage() {
     };
 
     return (
-        <SessionGuard>
+        <SessionGuard access="messaging">
             <div className="max-w-5xl space-y-6">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div>

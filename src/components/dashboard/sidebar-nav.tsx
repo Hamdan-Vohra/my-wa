@@ -28,7 +28,8 @@ import {
     MessageCircleReply,
     Contact,
     UserPlus,
-    Sparkles
+    Sparkles,
+    Building2
 } from "lucide-react";
 import { useSidebar } from "./sidebar-context";
 import { useTranslations } from "next-intl";
@@ -87,6 +88,12 @@ export const navGroups: NavGroup[] = [
             { href: "/dashboard/profile", key: "botProfile", icon: UserCircle },
             { href: "/dashboard/scheduler", key: "scheduler", icon: CalendarClock },
             { href: "/dashboard/webhooks", key: "webhooks", icon: Webhook },
+        ],
+    },
+    {
+        key: "business",
+        items: [
+            { href: "/dashboard/business", key: "businessAutomation", icon: Building2, superadminOnly: true },
         ],
     },
     {

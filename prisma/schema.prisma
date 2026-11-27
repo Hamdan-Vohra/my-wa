@@ -57,6 +57,7 @@ model Session {
   name        String    // e.g. "Marketing WA"
   sessionId   String    @unique // The unique ID used for Baileys auth
   status      String    @default("DISCONNECTED") // CONNECTED, DISCONNECTED, ZOMBIE
+  mode        String    @default("PERSONAL") // PERSONAL | BUSINESS (business sessions store no raw WA data)
   qr          String?   @db.Text
   config      Json?     // Store instance specific config (e.g. "read_receipts": true)
   createdAt   DateTime  @default(now())

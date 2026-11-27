@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { ChatInterface } from "@/components/chat/chat-interface";
 import { ChatLayoutClient } from "@/components/chat/chat-layout-client";
 import { cookies } from "next/headers";
-import { canAccessSession } from "@/lib/api-auth";
+import { canReadSessionData } from "@/lib/api-auth";
 import { SessionGuard } from "@/components/dashboard/session-guard";
 
 export default async function ChatPage() {
@@ -17,9 +17,9 @@ export default async function ChatPage() {
 
     if (sessionId) {
         // Validate access
-        const hasAccess = await canAccessSession(session.user.id, session.user.role, sessionId);
+        const hasAccess = await canReadSessionData(session.user.id, session.user.role, sessionId);
         if (hasAccess) {
-            // Ideally also check if CONNECTED but canAccessSession checks ownership.
+            // Ideally also check if CONNECTED but canReadSessionData checks ownership.
             // We can do an extra check if needed.
             validSessionId = sessionId;
         }

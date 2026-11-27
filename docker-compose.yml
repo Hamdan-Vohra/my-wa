@@ -25,7 +25,7 @@ services:
     container_name: wa-akg-app
     restart: always
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
       - DATABASE_URL=mysql://root:${MYSQL_ROOT_PASSWORD}@db:3306/${MYSQL_DATABASE:-wa_akg}
       - AUTH_SECRET=${AUTH_SECRET}
@@ -45,6 +45,11 @@ services:
       - DEFAULT_LANGUAGE=${DEFAULT_LANGUAGE:-en}
       - ADMIN_EMAIL=${ADMIN_EMAIL}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      # Business Automation (empty = derive from DATABASE_URL, i.e. root on this MySQL)
+      - BUSINESS_AUTOMATION_ENABLED=${BUSINESS_AUTOMATION_ENABLED:-true}
+      - BUSINESS_DB_ADMIN_URL=${BUSINESS_DB_ADMIN_URL:-}
+      - BUSINESS_DATABASE_URL=${BUSINESS_DATABASE_URL:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
     depends_on:
       db:
         condition: service_healthy

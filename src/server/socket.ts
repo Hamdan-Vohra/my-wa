@@ -1,6 +1,7 @@
 import { Server, Socket } from "socket.io";
 import { prisma } from "../lib/prisma";
-import { canAccessSession } from "../lib/session-access";
+import { canAccessSession, canReadSessionData } from "../lib/session-access";
+import { sessionStatusRoom } from "../lib/socket-rooms";
 import { logger } from "../lib/logger";
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
@@ -164,8 +165,12 @@ export function setupSocket(io: Server) {
                     return;
                 }
 
-                socket.join(sessionId);
-                logger.debug("Socket", `Socket ${socket.id} (User: ${socket.data.user.id}) joined session room: ${sessionId}`);
+                // Raw data events (messages, chats, broadcast progress) only go to users who may
+                // read this session's data; everyone else with access gets connection status only.
+                const canReadData = await canReadSessionData(socket.data.user.id, socket.data.user.role, sessionId);
+                const room = canReadData ? sessionId : sessionStatusRoom(sessionId);
+                socket.join(room);
+                logger.debug("Socket", `Socket ${socket.id} (User: ${socket.data.user.id}) joined session room: ${room}`);
             } catch (err) {
                 logger.error("Socket", `Error joining session ${sessionId}:`, err);
                 socket.emit("error", { message: "Error joining session room" });

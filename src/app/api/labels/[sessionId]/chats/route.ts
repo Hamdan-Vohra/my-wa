@@ -1,5 +1,5 @@
 import { NextResponse, NextRequest } from "next/server";
-import { getAuthenticatedUser, canAccessSession } from "@/lib/api-auth";
+import { getAuthenticatedUser, canReadSessionData } from "@/lib/api-auth";
 import { prisma } from "@/lib/prisma";
 
 // GET: Get chats assigned to a specific label OR get labels for a specific chat
@@ -18,7 +18,7 @@ export async function GET(
             return NextResponse.json({ status: false, message: "Unauthorized" }, { status: 401 });
         }
 
-        const canAccess = await canAccessSession(user.id, user.role, sessionId);
+        const canAccess = await canReadSessionData(user.id, user.role, sessionId);
         if (!canAccess) {
             return NextResponse.json({ status: false, message: "Forbidden" }, { status: 403 });
         }

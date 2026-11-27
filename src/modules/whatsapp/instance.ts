@@ -1,3 +1,4 @@
+import { sessionConnectionRooms } from "@/lib/socket-rooms";
 import makeWASocket, {
     DisconnectReason,
     fetchLatestBaileysVersion,
@@ -14,6 +15,8 @@ import { syncGroups } from "./store/groups";
 import { bindContactSync } from "./store/contacts";
 import { bindAutoReply } from "./store/autoreply";
 import { bindPpGuard } from "./store/ppguard";
+import { bindBusinessRouter } from "@/modules/business/router";
+import { SESSION_MODE } from "@/lib/session-access";
 import { antispam } from "./antispam";
 import { logger } from "@/lib/logger";
 import { isInteractiveContent, handleInteractiveMessageDispatch } from "./interactive";
@@ -29,6 +32,8 @@ export class WhatsAppInstance {
     userId: string;
     io: Server;
     config: any = {};
+    /** PERSONAL | BUSINESS. Business sessions never store raw WhatsApp data in wa_akg. */
+    mode: string = SESSION_MODE.PERSONAL;
     startTime: Date | null = null;
     pairingCode: string | null = null;
 
@@ -53,6 +58,8 @@ export class WhatsAppInstance {
             return;
         }
         this.config = sessionData?.config || {};
+        this.mode = sessionData.mode || SESSION_MODE.PERSONAL;
+        const isBusiness = this.mode === SESSION_MODE.BUSINESS;
         const botConfig = (sessionData as any)?.botConfig;
 
         const { state, saveCreds } = await usePrismaAuthState(this.sessionId);
@@ -68,7 +75,9 @@ export class WhatsAppInstance {
             },
             browser: ["Ubuntu", "Chrome", "20.0.04"],
             markOnlineOnConnect: botConfig?.alwaysOnline ?? true,
-            syncFullHistory: true,
+            // Business sessions belong to clients: never pull their chat history.
+            syncFullHistory: !isBusiness,
+            ...(isBusiness ? { shouldSyncHistoryMessage: () => false } : {}),
         });
 
         // Attach Lekzo Baileys compatible helper methods
@@ -98,11 +107,16 @@ export class WhatsAppInstance {
             return originalSendMessage(jid, content, options);
         } as any;
 
-        // Bind Store for DB Sync
-        bindSessionStore(this.socket, this.sessionId, this.io);
+        if (isBusiness) {
+            // No generic store/contact sync/webhooks/bot commands: tenant data stays in the tenant DB
+            bindBusinessRouter(this.socket, this.sessionId);
+        } else {
+            // Bind Store for DB Sync
+            bindSessionStore(this.socket, this.sessionId, this.io);
 
-        // Bind Contact Sync
-        bindContactSync(this.socket, this.sessionId);
+            // Bind Contact Sync
+            bindContactSync(this.socket, this.sessionId);
+        }
 
         this.socket.ev.on("creds.update", saveCreds);
 
@@ -122,7 +136,7 @@ export class WhatsAppInstance {
                 this.qr = qr;
                 this.status = "SCAN_QR";
 
-                this.io?.to(this.sessionId).emit("connection.update", { status: this.status, qr });
+                this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: this.status, qr });
 
                 await prisma.session.update({
                     where: { sessionId: this.sessionId },
@@ -139,7 +153,7 @@ export class WhatsAppInstance {
                     this.status = "LOGGED_OUT";
                     this.socket = null;
                     this.config = {};
-                    this.io?.to(this.sessionId).emit("connection.update", { status: "LOGGED_OUT", qr: null });
+                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "LOGGED_OUT", qr: null });
 
                     logger.info("Instance", `Session ${this.sessionId} logged out. Deleting credentials...`);
                     try {
@@ -165,7 +179,7 @@ export class WhatsAppInstance {
                     this.status = "STOPPED";
                     this.socket = null;
                     this.reconnectCount = 0;
-                    this.io?.to(this.sessionId).emit("connection.update", { status: "STOPPED", qr: null });
+                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "STOPPED", qr: null });
 
                     await prisma.session.update({
                         where: { sessionId: this.sessionId },
@@ -185,7 +199,7 @@ export class WhatsAppInstance {
 
                 if (remaining > 0) {
                     this.status = "DISCONNECTED";
-                    this.io?.to(this.sessionId).emit("connection.update", { status: "DISCONNECTED", qr: null });
+                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "DISCONNECTED", qr: null });
                     await prisma.session.update({
                         where: { sessionId: this.sessionId },
                         data: { status: "DISCONNECTED", qr: null }
@@ -203,7 +217,7 @@ export class WhatsAppInstance {
                     this.socket = null;
                     this.reconnectCount = 0;
                     this.isStopped = true; // prevent further retries
-                    this.io?.to(this.sessionId).emit("connection.update", { status: "STOPPED", qr: null });
+                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "STOPPED", qr: null });
 
                     await prisma.session.update({
                         where: { sessionId: this.sessionId },
@@ -226,16 +240,18 @@ export class WhatsAppInstance {
                 this.qr = null;
                 this.startTime = new Date();
 
-                this.io?.to(this.sessionId).emit("connection.update", { status: "CONNECTED", qr: null });
+                this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "CONNECTED", qr: null });
 
-                try {
-                    await syncGroups(this.socket as WASocket, this.sessionId);
-                } catch (e) {
-                    logger.error("Instance", "Group sync failed:", e);
+                if (this.mode !== SESSION_MODE.BUSINESS) {
+                    try {
+                        await syncGroups(this.socket as WASocket, this.sessionId);
+                    } catch (e) {
+                        logger.error("Instance", "Group sync failed:", e);
+                    }
+
+                    bindAutoReply(this.socket as WASocket, this.sessionId);
+                    bindPpGuard(this.socket as WASocket, this.sessionId);
                 }
-
-                bindAutoReply(this.socket as WASocket, this.sessionId);
-                bindPpGuard(this.socket as WASocket, this.sessionId);
 
                 await prisma.session.update({
                     where: { sessionId: this.sessionId },
@@ -268,7 +284,7 @@ export class WhatsAppInstance {
             this.pairingCode = code;
             this.status = "SCAN_QR";
 
-            this.io?.to(this.sessionId).emit("connection.update", {
+            this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", {
                 status: this.status,
                 qr: this.qr,
                 pairingCode: code

@@ -12,15 +12,15 @@ ENV NEXTAUTH_SECRET="build_secret_must_be_at_least_32_characters_long_for_nextjs
 # Dependency layer — cache-friendly: only rerun when package*.json changes
 COPY package*.json ./
 COPY prisma ./prisma/
-RUN npm ci --legacy-peer-deps && npm cache clean --force
+RUN npm ci --include=dev --legacy-peer-deps && npm cache clean --force
 
 # Source & build
 COPY . .
-RUN npx prisma generate && npm run build
+RUN npm run db:generate && npm run build && rm -rf .next/cache
 
 # Strip devDeps from node_modules after build
-# tsx needed at runtime, kept explicitly
-RUN npm prune --omit=dev && npm install --no-save tsx typescript
+# tsx & typescript are runtime dependencies, so prune keeps them
+RUN npm prune --omit=dev
 
 # Production image
 FROM node:26-alpine AS runner

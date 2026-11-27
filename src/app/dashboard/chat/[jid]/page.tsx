@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { ChatInterface } from "@/components/chat/chat-interface";
 import { ChatLayoutClient } from "@/components/chat/chat-layout-client";
 import { cookies } from "next/headers";
-import { canAccessSession } from "@/lib/api-auth";
+import { canReadSessionData } from "@/lib/api-auth";
 import { SessionGuard } from "@/components/dashboard/session-guard";
 import { prisma } from "@/lib/prisma";
 
@@ -21,7 +21,7 @@ export default async function ChatWithJidPage({
     let validSessionId: string | null = null;
 
     if (sessionId) {
-        const hasAccess = await canAccessSession(session.user.id, session.user.role, sessionId);
+        const hasAccess = await canReadSessionData(session.user.id, session.user.role, sessionId);
         if (hasAccess) {
             validSessionId = sessionId;
         }
