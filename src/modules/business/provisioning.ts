@@ -20,6 +20,7 @@ import { addBusinessRequestSchema, createTenantRequestSchema, type AddBusinessRe
 export { addBusinessRequestSchema, createTenantRequestSchema, firstIssue } from "./requests";
 import { seedSportsBooking } from "./types/sports-booking/seed";
 import { syncBusinessSlots } from "./booking/engine";
+import { invalidateSessionRuntime } from "./whatsapp/runtime";
 
 /*
  * Phase 3: "automate in one go" (docs/BUSINESS_AUTOMATION_PLAN.md §6).
@@ -102,6 +103,7 @@ function businessSteps(tenantId: string, run: { id?: string }, b: BusinessInput,
                     update: data,
                 });
                 businessId = business.id;
+                invalidateSessionRuntime(b.waSessionId);
                 if (run.id) await db.provisioningRun.update({ where: { id: run.id }, data: { businessId } });
                 return `${business.name} (${business.slug}), entry code ${business.entryCode}`;
             },
@@ -238,6 +240,7 @@ export async function deleteTenant(tenantId: string, releaseSessions: boolean) {
     if (isRunInProgress(tenantId)) throw new BusinessError("A run is in progress for this tenant", 409);
 
     const result = await dropTenant(tenantId);
+    invalidateSessionRuntime();
     const released: string[] = [];
     if (releaseSessions) {
         for (const waSessionId of result.unlinkedSessions) {

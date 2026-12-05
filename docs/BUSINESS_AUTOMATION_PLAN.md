@@ -1,6 +1,6 @@
 # Business Automation Module — Implementation Plan
 
-Status: **v3, all decisions made; Phases 1–4 implemented** (P3, P4: 2026-12-05). First business type:
+Status: **v3, all decisions made; Phases 1–5 implemented** (P3–P5: 2026-12-05). First business type:
 **Sports Indoor / Ground Booking** (24/7 slots).
 
 ## 0. Decisions (from review)
@@ -503,3 +503,33 @@ suggest shipping it first.
 * Tests: 14 unit tests (`business-booking.test.ts`) and 9 MySQL tests (`business-booking-db.test.ts`, skipped without
   `BUSINESS_TEST_MYSQL_URL`). The MySQL tests cover 20 parallel holds of one slot (exactly 1 wins), overlapping 2-slot holds, expiry,
   and the payment, cancel and complete paths. They run as a DML-only user, like a real tenant.
+
+## 18. Phase 5 implementation notes
+
+* Code: `src/modules/business/whatsapp/`. `message.ts` parses Baileys messages, `format.ts` holds the pure text helpers,
+  `runtime.ts` maps session → tenant and businesses (cached 30 s, cleared on provisioning, pause and delete),
+  `conversation.ts` is the tenant chat copy, `flow.ts` the customer state machine, `staff.ts` the staff commands and alerts,
+  `handler.ts` does routing and per-chat ordering, and `notifier.ts` sends the queue. `router.ts` builds a `WaPort` from the Baileys socket.
+* **Numbered text menus instead of interactive buttons/lists**: Baileys native-flow buttons don't render on
+  every client. Button and list replies are parsed anyway (their id is the menu number), so interactive menus can be added later
+  without touching the flow.
+* Routing follows §1. The "which venue / continue with X?" question is kept in memory (30 min), because no business
+  exists yet to store it under. Only the first message before a venue is chosen goes unstored.
+* Every bot message is sent with a pre-generated id (`generateMessageIDV2`) registered before sending. A fromMe
+  upsert with an unknown id is the owner typing on the phone: it is stored as STAFF and the conversation goes to
+  HUMAN_HANDOFF (12 h, or until the customer types "menu"). The self chat is for owner staff commands.
+* Messages of one chat are processed strictly in order (promise chain per session + JID).
+* Payments: a photo or document during AWAITING_PAYMENT (or for the latest unpaid booking) is saved to
+  `BUSINESS_MEDIA_DIR/<tenant>/proofs/` (outside the served media folder, max 10 MB). It becomes `recordPayment(due)` and staff
+  get the image. Pay-at-venue (`cash`) extends the hold to at least an hour and asks staff to approve. `OK` without a
+  payment confirms as UNPAID.
+* Staff are matched on the last 10 digits of `staff.phone`. OK/NO need `canVerifyPayments` for that business. Staff of
+  another business on the same number can't act on its bookings.
+* The notifier runs every minute after hold expiry and only for connected sessions. REMINDER is sent only for upcoming
+  CONFIRMED bookings; HOLD_EXPIRY is dropped after 2 h; a row FAILS after 5 attempts.
+* Tests: 9 unit tests (`business-whatsapp.test.ts`) and 11 MySQL flow tests (`business-whatsapp-db.test.ts`). The flow tests cover the venue
+  question, a padel booking end to end with proof → staff OK, an entry-code pay-at-venue booking, a race for one slot,
+  a rejected payment with reason followed by a customer cancel, continue/resume routing, owner phone replies with the
+  handoff, bot-echo filtering, self-chat commands, the reminder sender, and silence while paused.
+* Not covered automatically: a real WhatsApp connection (needs a phone). `socketPort` is thin: send with an id,
+  download media, own JIDs.

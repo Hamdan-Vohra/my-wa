@@ -2,10 +2,13 @@ import cron from "node-cron";
 import { logger } from "@/lib/logger";
 import { controlDb, tenantDb } from "../db/clients";
 import { completePastBookings, releaseExpiredHolds, syncBusinessSlots } from "./engine";
+import { sendDueNotifications } from "../whatsapp/notifier";
+import type { WaPort } from "../whatsapp/port";
 
 /*
  * Background jobs for the booking engine (plan §7), on the existing node-cron.
- *   every minute     release expired holds (ACTIVE and PAUSED tenants)
+ *   every minute     release expired holds (ACTIVE and PAUSED tenants), then send due WhatsApp
+ *                    notifications (reminders, hold-expired notices) for ACTIVE tenants
  *   hourly at :05    create slots for the booking window, delete past free slots, complete ended bookings
  *                    (hourly instead of nightly so a restart or a missed run never leaves gaps)
  * A run is skipped if the previous one of the same job is still going. One tenant failing doesn't stop
@@ -42,6 +45,15 @@ export async function runHoldExpiryJob(now = new Date()): Promise<Record<string,
     return result;
 }
 
+/** Port for a connected WhatsApp session (the manager is imported lazily: it pulls in the whole WA layer). */
+async function connectedPort(): Promise<(waSessionId: string) => WaPort | null> {
+    const [{ waManager }, { socketPort }] = await Promise.all([import("@/modules/whatsapp/manager"), import("../router")]);
+    return (waSessionId) => {
+        const inst = waManager.getInstance(waSessionId);
+        return inst?.socket && inst.status === "CONNECTED" ? socketPort(inst.socket, waSessionId) : null;
+    };
+}
+
 /** Sync slots of every ACTIVE business of ACTIVE tenants, and complete ended bookings. */
 export async function runSlotJob(now = new Date()) {
     const tenants = await controlDb().tenant.findMany({
@@ -74,6 +86,8 @@ export function startBookingJobs() {
             const r = await runHoldExpiryJob();
             const total = Object.values(r).reduce((a, b) => a + b, 0);
             if (total) logger.info("Business", `Released ${total} expired hold(s)`);
+            const n = await sendDueNotifications(await connectedPort());
+            if (n.sent || n.failed) logger.info("Business", `Notifications: ${n.sent} sent, ${n.failed} failed, ${n.dropped} dropped`);
         })
     );
     const slots = () =>

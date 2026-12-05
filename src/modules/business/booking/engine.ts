@@ -305,6 +305,24 @@ export async function cancelBooking(db: TenantClient, bookingId: string, opts: {
     }, TX);
 }
 
+/**
+ * Give a PENDING booking's hold more time (e.g. the customer asked to pay at the venue and staff
+ * still have to approve). Returns the new heldUntil.
+ */
+export async function extendHold(db: TenantClient, bookingId: string, minutes: number, now = new Date()) {
+    return db.$transaction(async (tx) => {
+        const b = await lockBooking(tx, bookingId);
+        if (b.status !== "PENDING") throw new BookingError(`Booking is ${b.status}`, "STATE");
+        const slots = await lockSlotsOfBooking(tx, bookingId);
+        if (!slots.length || slots.some((x) => x.status !== "HELD" || (x.heldUntil && x.heldUntil < now))) {
+            throw new BookingError("The hold on these slots has expired", "STATE");
+        }
+        const heldUntil = new Date(Math.max(now.getTime() + minutes * MIN, ...slots.map((x) => x.heldUntil?.getTime() ?? 0)));
+        await tx.slot.updateMany({ where: { bookingId }, data: { heldUntil } });
+        return heldUntil;
+    }, TX);
+}
+
 // ───────────── payments (manual verification, D3) ─────────────
 
 export interface PaymentInput {

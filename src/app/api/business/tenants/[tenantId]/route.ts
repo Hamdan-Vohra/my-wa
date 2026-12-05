@@ -1,3 +1,4 @@
+import { invalidateSessionRuntime } from "@/modules/business/whatsapp/runtime";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { controlDb } from "@/modules/business/db/clients";
@@ -60,6 +61,7 @@ export const PATCH = superadminRoute<P>(async ({ request, params }) => {
         data: { ...rest, ...(status ? { status } : {}), ...(contactEmail !== undefined ? { contactEmail: contactEmail || null } : {}) },
         omit: { dbPasswordEnc: true },
     });
+    invalidateSessionRuntime(); // bot picks up pause/resume immediately
     return ok(updated, "Tenant updated");
 });
 

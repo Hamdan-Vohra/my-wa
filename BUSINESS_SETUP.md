@@ -31,6 +31,7 @@ All of these are optional. With everything empty, it works out of the box using 
 | `BUSINESS_TENANT_USER_HOST` | `%` | Host part of tenant MySQL users (`'t_x'@'%'`) |
 | `BUSINESS_TENANT_CONNECTION_LIMIT` | `5` | Connections per tenant |
 | `BUSINESS_TENANT_CLIENT_CACHE` | `50` | Max tenant connections kept open at once |
+| `BUSINESS_MEDIA_DIR` | `data/business` | Where customers' payment screenshots are saved (`<dir>/<tenant>/proofs/`). Not served publicly. In Docker it's inside the `app_data` volume |
 
 ---
 
@@ -125,7 +126,7 @@ When `BUSINESS_AUTOMATION_ENABLED` is not `false`, the server:
 2. upgrades every ACTIVE/PAUSED tenant whose schema version is behind.
 
 3. starts the booking jobs (log: `Booking jobs scheduled`):
-   - **every minute:** a held slot whose hold time ran out is freed again (booking → `EXPIRED`), unless the customer already sent a payment that is waiting for verification;
+   - **every minute:** a held slot whose hold time ran out is freed again (booking → `EXPIRED`), unless the customer already sent a payment that is waiting for verification. Then due WhatsApp messages are sent (booking reminders, "your hold expired"). If the number is offline they wait; a reminder for a booking that already started is dropped;
    - **every hour at :05, and once at start:** creates the slots for each business's booking window (today + "book up to N days ahead"), deletes free slots that are already past, and marks finished confirmed bookings `COMPLETED`.
 
 A failure here is logged (`[Business] ...`) and does **not** stop the app. Fix the cause, then run `migrate` or restart.
@@ -171,7 +172,41 @@ SUPERADMIN only: **Sidebar → Business → Business Automation** (`/dashboard/b
 3. If a step fails, the error is shown next to it. Fix the cause, then click **Retry**. Retry runs the same run again with the same data, and every step is safe to repeat.
 4. The tenant page (`/dashboard/business/<id>`) shows its numbers, businesses (with entry codes), setup history, and these actions: **Add business**, **Pause/Resume**, **Retry**, **Delete**. Delete requires typing the slug, and can switch the numbers back to personal mode.
 
-**One number, several businesses:** add a second business on the same number with a different entry code. Customers start with `wa.me/<number>?text=<ENTRY CODE>`. The bot itself arrives in phase 5.
+**One number, several businesses:** add a second business on the same number with a different entry code. Customers start with `wa.me/<number>?text=<ENTRY CODE>`.
+
+---
+
+## 7b. The WhatsApp booking bot
+
+As soon as a number in business mode is **connected** (scan the QR under Sessions), the bot answers 1:1 chats. Groups, status updates and channels are ignored. Everything is stored only in the tenant's own database.
+
+**Which business answers** (when one number serves several):
+1. The first word is a business's entry code (the `wa.me/...?text=CODE` link): that business.
+2. The customer already has an open conversation (in the last 30 min): the same business.
+3. They talked to a business before: "Welcome back! Continue with X? 1 Yes / 2 Choose another venue".
+4. Otherwise: "Which venue? 1. … 2. …". With one business on the number, it's picked directly.
+
+**Customer flow** (numbered text menus, so they work on every phone):
+`hi` → welcome + 1 Book / 2 My bookings / 3 Talk to us → court → day (1 today, 2 tomorrow, or a date like `12/12`) → free slots with prices (reply `3`, or `3-4` for a longer game; `more`, `back`) → the slots are **held** → 1 Confirm / 2 Cancel → payment instructions + booking code → the customer sends the **payment screenshot** → "we received your payment proof".
+Paying at the venue: if the business accepts cash, the customer replies `cash`. Staff then approve, and the hold is extended by at least an hour meanwhile. A cash-only business goes straight to that.
+Any time: `menu`, `book`, `my bookings`, `cancel BK-XXXXX` (only unpaid bookings are cancelled directly; for confirmed ones the staff get a cancellation request), `help`, `agent` (a person takes over).
+
+**Staff** = the phone numbers in the business's staff list (the wizard adds the client's contact phone as OWNER, so **enter it in international format, e.g. +923001234567**). They get WhatsApp alerts from the business number: payment screenshots, pay-at-venue requests, cancellation requests, "wants to talk to someone". They reply to the business number:
+
+| Command | Effect |
+|---|---|
+| `OK BK-XXXXX` | Payment checked: payment verified, booking confirmed (paid / partly paid). Without a payment (pay at venue): confirmed as unpaid. The customer is told |
+| `NO BK-XXXXX reason` | Rejects the pending payment (the customer can send a new one; the hold is extended), or cancels the booking. The customer gets the reason |
+| `TODAY` | Today's bookings |
+| `STAFF` | Command list |
+
+The owner can also type these commands in the business number's own **"Message yourself"** chat.
+
+**When the owner replies from the phone** in a customer's chat, the reply is saved in the tenant chat copy, and the bot stops answering that customer for 12 hours, or until the customer types `menu`.
+
+**Paused tenant:** the bot doesn't answer and stores nothing.
+
+Messages a customer sends before a venue is chosen (only the first message, on a shared number) aren't stored, because there is no business to store them under yet.
 
 API (all SUPERADMIN, also usable with the `x-api-key` header):
 
@@ -210,12 +245,12 @@ For the control database, use `prisma/business/control.prisma`, `wa_akg_business
 
 ## 8a. Testing the booking engine (developers)
 
-`npm test` runs the unit tests. The row-locking tests (20 customers grabbing the same slot at once, holds, payments, expiry) need a **throwaway** MySQL and are skipped otherwise:
+`npm test` runs the unit tests. The row-locking tests (20 customers grabbing the same slot at once, holds, payments, expiry) and the full WhatsApp flow test (two businesses on one number, fake WhatsApp connection) need a **throwaway** MySQL and are skipped otherwise:
 
 ```bash
 docker run -d --name biz-test -e MYSQL_ROOT_PASSWORD=testpw -p 127.0.0.1:33309:3306 mysql:8.0
 BUSINESS_TEST_MYSQL_URL="mysql://root:testpw@127.0.0.1:33309/mysql" \
-  npx tsx --test src/lib/__tests__/business-booking-db.test.ts
+  npx tsx --test src/lib/__tests__/business-booking-db.test.ts src/lib/__tests__/business-whatsapp-db.test.ts
 docker rm -f biz-test
 ```
 
@@ -246,4 +281,7 @@ Never point `BUSINESS_TEST_MYSQL_URL` at a real server.
 | `Cannot find module '.../src/generated/...'` | Run `npm run db:generate` |
 | A business has no slots | Tenant must be `ACTIVE` (paused tenants get no new slots). Run `sync-slots` and check the logs. A closed day or a duration longer than the opening hours gives no slots |
 | Slot times look shifted by some hours | The tenant's time zone is wrong (control DB `tenants.timezone`) |
+| Bot doesn't answer | The number must be connected and in business mode, the tenant `ACTIVE`, and the business `ACTIVE`. After pausing/resuming it can take up to 30 s. If the owner replied from the phone, the bot is quiet for that customer for 12 h (customer types `menu` to bring it back) |
+| Staff don't get alerts / `OK BK-…` is treated as a customer message | The staff phone number must match the staff list (international format; the last 10 digits are compared). `OK`/`NO` also need "can verify payments" (the OWNER has it) |
+| Reminders not arriving | They're sent from the number while it's connected; check `notifications_queue.status` / `lastError` in the tenant DB |
 | Want to turn it all off | `BUSINESS_AUTOMATION_ENABLED=false` and restart |
