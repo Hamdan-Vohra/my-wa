@@ -57,6 +57,8 @@ app.prepare().then(async () => {
       const result = await migrateAll();
       const failed = result.tenants.filter((t) => t.error);
       if (failed.length) logger.warn("Business", `Tenant migrations failed for: ${failed.map((t) => t.slug).join(", ")}`);
+      const { startBookingJobs } = await import("../modules/business/booking/jobs");
+      startBookingJobs();
     } catch (err) {
       logger.error("Business", "Business database migration failed (Business Automation unavailable):", err);
     }

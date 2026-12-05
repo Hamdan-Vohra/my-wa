@@ -10,7 +10,7 @@ Design background: `docs/BUSINESS_AUTOMATION_PLAN.md`.
 | Thing | Name | Who creates it |
 |---|---|---|
 | Control database (tenants, businesses, setup runs) | `wa_akg_business` | App on startup, or `npm run business:migrate` |
-| One database per tenant | `biz_<slug>` | `create-tenant` (later: the dashboard wizard) |
+| One database per tenant | `biz_<slug>` | Dashboard wizard, or `create-tenant` |
 | One MySQL user per tenant (read/write rows only, own database only) | `t_<slug>` | `create-tenant` |
 
 The main app database (`wa_akg`) is unchanged, apart from one new column: `Session.mode` (`PERSONAL` or `BUSINESS`).
@@ -112,6 +112,7 @@ Run locally with `npx tsx scripts/business-db.ts <command>`, or in Docker with `
 | `create-tenant <slug> "<name>" [--by <userId>]` | Creates the tenant row, `biz_<slug>`, `t_<slug>`, applies the schema and checks the user can connect |
 | `retry-tenant <slug>` | Re-runs every setup step for a FAILED tenant. Safe to repeat. Also resets the tenant user's password to the stored one |
 | `drop-tenant <slug> --yes` | **Permanently deletes** the tenant database, its MySQL user and its control rows. No undo |
+| `sync-slots` | Runs the booking jobs once now: creates missing slots for every active business, removes past free slots, completes ended bookings, releases expired holds |
 
 **Slug rules:** 3–30 characters, starts with a letter, only `a-z 0-9 _`. Example: `arena_one` → database `biz_arena_one`, user `t_arena_one`.
 
@@ -123,7 +124,13 @@ When `BUSINESS_AUTOMATION_ENABLED` is not `false`, the server:
 1. creates `wa_akg_business` if it's missing and applies new control migrations;
 2. upgrades every ACTIVE/PAUSED tenant whose schema version is behind.
 
+3. starts the booking jobs (log: `Booking jobs scheduled`):
+   - **every minute:** a held slot whose hold time ran out is freed again (booking → `EXPIRED`), unless the customer already sent a payment that is waiting for verification;
+   - **every hour at :05, and once at start:** creates the slots for each business's booking window (today + "book up to N days ahead"), deletes free slots that are already past, and marks finished confirmed bookings `COMPLETED`.
+
 A failure here is logged (`[Business] ...`) and does **not** stop the app. Fix the cause, then run `migrate` or restart.
+
+Slots are stored in UTC and generated in the **tenant's time zone** (set in the wizard). Changing prices or hours later only affects slots created afterwards (editing comes in phase 6).
 
 ---
 
@@ -145,9 +152,38 @@ curl -X PUT http://localhost:3000/api/sessions/<sessionId>/mode \
   -d '{"mode":"PERSONAL"}'
 ```
 
-The session restarts automatically. (Phase 3 will do this from the dashboard when a number is linked to a tenant.)
+The session restarts automatically. The dashboard wizard (§7a) does this for you when it links a number to a tenant.
 
 `drop-tenant` does **not** switch linked numbers back to PERSONAL. Do that yourself if you want to reuse the number privately.
+
+---
+
+## 7a. Creating tenants and businesses from the dashboard
+
+SUPERADMIN only: **Sidebar → Business → Business Automation** (`/dashboard/business`).
+
+1. **New tenant** → choose the business type → fill in the client (tenant), the business and the WhatsApp number → configuration → review.
+   - The WhatsApp list shows only **sessions you own** that aren't linked to another tenant. Create and connect the session first under Sessions.
+   - A personal session is switched to business mode, and its stored chats and contacts are **deleted** (you must tick the confirmation).
+2. **Automate** runs these steps on the server, with live progress:
+   create database → create database user → create tables → check access → link WhatsApp number → register business → save facilities, hours, pricing, payments and messages → generate bookable time slots.
+   You can leave the page; the run keeps going.
+3. If a step fails, the error is shown next to it. Fix the cause, then click **Retry**. Retry runs the same run again with the same data, and every step is safe to repeat.
+4. The tenant page (`/dashboard/business/<id>`) shows its numbers, businesses (with entry codes), setup history, and these actions: **Add business**, **Pause/Resume**, **Retry**, **Delete**. Delete requires typing the slug, and can switch the numbers back to personal mode.
+
+**One number, several businesses:** add a second business on the same number with a different entry code. Customers start with `wa.me/<number>?text=<ENTRY CODE>`. The bot itself arrives in phase 5.
+
+API (all SUPERADMIN, also usable with the `x-api-key` header):
+
+| Method | Path | |
+|---|---|---|
+| GET / POST | `/api/business/tenants` | list / create tenant + first business (202, returns `runId`) |
+| GET / PATCH / DELETE | `/api/business/tenants/:id` | detail / pause, resume, edit / delete (`{confirmSlug, releaseSessions}`) |
+| POST | `/api/business/tenants/:id/businesses` | add a business (202) |
+| POST | `/api/business/tenants/:id/retry` | retry the latest failed run (202) |
+| GET | `/api/business/runs/:runId` | run progress |
+| GET | `/api/business/sessions[?tenantId=]` | WhatsApp sessions you can link |
+| GET | `/api/business/businesses/:bid/slots?date=YYYY-MM-DD&days=1&facilityId=` | availability: slots with price and status (`AVAILABLE`, `HELD`, `BOOKED`, `BLOCKED`), 1–7 days, default today |
 
 ---
 
@@ -172,6 +208,21 @@ For the control database, use `prisma/business/control.prisma`, `wa_akg_business
 
 ---
 
+## 8a. Testing the booking engine (developers)
+
+`npm test` runs the unit tests. The row-locking tests (20 customers grabbing the same slot at once, holds, payments, expiry) need a **throwaway** MySQL and are skipped otherwise:
+
+```bash
+docker run -d --name biz-test -e MYSQL_ROOT_PASSWORD=testpw -p 127.0.0.1:33309:3306 mysql:8.0
+BUSINESS_TEST_MYSQL_URL="mysql://root:testpw@127.0.0.1:33309/mysql" \
+  npx tsx --test src/lib/__tests__/business-booking-db.test.ts
+docker rm -f biz-test
+```
+
+Never point `BUSINESS_TEST_MYSQL_URL` at a real server.
+
+---
+
 ## 9. Backups
 
 - Back up `wa_akg`, `wa_akg_business` **and every `biz_*` database** (`mysqldump --databases wa_akg wa_akg_business $(...biz_*)`, or the whole MySQL volume).
@@ -190,6 +241,9 @@ For the control database, use `prisma/business/control.prisma`, `wa_akg_business
 | `Failed to decrypt data payload` | Encryption key changed (§3.1). Put the old key back |
 | `Access denied ... CREATE USER` | `BUSINESS_DB_ADMIN_URL` login lacks rights (§3.2) |
 | `Migration X was modified after being applied` | A migration file was edited. Restore it from git and add a new file instead |
-| `Another provisioning run is already in progress` | Wait for it to finish, or restart the app if it crashed mid-run |
+| `Another provisioning run is already in progress` | Wait for it to finish. If the app restarted mid-run, click **Retry** (the interrupted run is marked failed) |
+| Wizard shows no WhatsApp sessions | Only sessions **you own** and not linked to another tenant are listed |
 | `Cannot find module '.../src/generated/...'` | Run `npm run db:generate` |
+| A business has no slots | Tenant must be `ACTIVE` (paused tenants get no new slots). Run `sync-slots` and check the logs. A closed day or a duration longer than the opening hours gives no slots |
+| Slot times look shifted by some hours | The tenant's time zone is wrong (control DB `tenants.timezone`) |
 | Want to turn it all off | `BUSINESS_AUTOMATION_ENABLED=false` and restart |

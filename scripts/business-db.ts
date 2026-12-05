@@ -6,6 +6,7 @@
  *   npx tsx scripts/business-db.ts create-tenant <slug> "<name>" [--by <userId>]
  *   npx tsx scripts/business-db.ts retry-tenant <slug>
  *   npx tsx scripts/business-db.ts drop-tenant <slug> --yes     DROPS the tenant database and user
+ *   npx tsx scripts/business-db.ts sync-slots                   run the booking jobs once (slots + expired holds)
  *
  * Reads .env from the working directory when present (Docker passes env vars directly).
  *
@@ -24,6 +25,7 @@ try {
 }
 import { createTenant, dropTenant, migrateAll, retryTenant, ensureControlPlane } from "../src/modules/business/db/provisioner";
 import { controlDb, disconnectAllBusinessClients } from "../src/modules/business/db/clients";
+import { runHoldExpiryJob, runSlotJob } from "../src/modules/business/booking/jobs";
 
 async function bySlug(slug: string) {
     const t = await controlDb().tenant.findUnique({ where: { slug } });
@@ -67,8 +69,13 @@ async function main() {
             console.log("Dropped", await dropTenant(t.id));
             break;
         }
+        case "sync-slots": {
+            console.table(await runSlotJob());
+            console.log("Expired holds released:", await runHoldExpiryJob());
+            break;
+        }
         default:
-            console.log("Commands: migrate | list | create-tenant <slug> <name> | retry-tenant <slug> | drop-tenant <slug> --yes");
+            console.log("Commands: migrate | list | create-tenant <slug> <name> | retry-tenant <slug> | drop-tenant <slug> --yes | sync-slots");
             process.exitCode = 1;
     }
 }

@@ -4,6 +4,7 @@ import { logger } from "@/lib/logger";
 import { controlDb, evictTenantClient, tenantDb, withAdmin } from "./clients";
 import { assertIdentifier, controlDbName, tenantNames, tenantUserHost } from "./config";
 import { applyMigrations, latestVersion } from "./migrator";
+import type { Prisma } from "@/generated/business-control";
 
 /*
  * Provisioning for Business Automation databases (docs/BUSINESS_AUTOMATION_PLAN.md §2, §6).
@@ -24,52 +25,87 @@ export async function ensureControlPlane(): Promise<{ version: number; applied: 
 
 // ───────────── run / step logging ─────────────
 
-type RunKind = "CREATE_TENANT" | "ADD_BUSINESS" | "MIGRATE" | "DROP_TENANT";
-interface Step { key: string; run: () => Promise<string | void> }
+export type RunKind = "CREATE_TENANT" | "ADD_BUSINESS" | "MIGRATE" | "DROP_TENANT";
+export interface Step { key: string; run: () => Promise<string | void> }
 
-const running = new Set<string>();
+const g = globalThis as unknown as { __bizRunning?: Set<string> };
+/** Tenants with a run in progress in this process (shared by the server and Next.js route modules). */
+const running = (g.__bizRunning ??= new Set<string>());
 
-async function executeRun(tenantId: string, kind: RunKind, steps: Step[], businessId?: string): Promise<string> {
+export function isRunInProgress(tenantId: string): boolean {
+    return running.has(tenantId);
+}
+
+/**
+ * Create the run row (status RUNNING, every step PENDING) and take the tenant's lock.
+ * Must be followed by runSteps(), which releases the lock.
+ */
+export async function beginRun(
+    tenantId: string,
+    kind: RunKind,
+    stepKeys: string[],
+    opts: { businessId?: string; input?: Prisma.InputJsonValue } = {}
+): Promise<string> {
     if (running.has(tenantId)) throw new Error("Another provisioning run is already in progress for this tenant");
     running.add(tenantId);
+    try {
+        const run = await controlDb().provisioningRun.create({
+            data: {
+                tenantId,
+                businessId: opts.businessId,
+                kind,
+                status: "RUNNING",
+                input: opts.input,
+                steps: { create: stepKeys.map((stepKey, position) => ({ stepKey, position })) },
+            },
+        });
+        return run.id;
+    } catch (e) {
+        running.delete(tenantId);
+        throw e;
+    }
+}
+
+/** Execute the steps of a run begun with beginRun(), recording each step. Throws the first failure. */
+export async function runSteps(runId: string, tenantId: string, steps: Step[]): Promise<void> {
     const db = controlDb();
-    const run = await db.provisioningRun.create({
-        data: {
-            tenantId,
-            businessId,
-            kind,
-            status: "RUNNING",
-            steps: { create: steps.map((s) => ({ stepKey: s.key })) },
-        },
-    });
     try {
         for (const step of steps) {
-            await db.provisioningStep.update({
-                where: { runId_stepKey: { runId: run.id, stepKey: step.key } },
-                data: { status: "RUNNING", at: new Date() },
-            });
+            const where = { runId_stepKey: { runId, stepKey: step.key } };
+            await db.provisioningStep.update({ where, data: { status: "RUNNING", message: null, at: new Date() } });
             try {
                 const message = await step.run();
-                await db.provisioningStep.update({
-                    where: { runId_stepKey: { runId: run.id, stepKey: step.key } },
-                    data: { status: "OK", message: message || null, at: new Date() },
-                });
+                await db.provisioningStep.update({ where, data: { status: "OK", message: message || null, at: new Date() } });
             } catch (e) {
                 const message = e instanceof Error ? e.message : String(e);
-                await db.provisioningStep.update({
-                    where: { runId_stepKey: { runId: run.id, stepKey: step.key } },
-                    data: { status: "FAILED", message, at: new Date() },
-                });
+                await db.provisioningStep.update({ where, data: { status: "FAILED", message, at: new Date() } });
                 throw e;
             }
         }
-        await db.provisioningRun.update({ where: { id: run.id }, data: { status: "OK", finishedAt: new Date() } });
-        return run.id;
+        await db.provisioningRun.update({ where: { id: runId }, data: { status: "OK", finishedAt: new Date() } });
     } catch (e) {
-        await db.provisioningRun.update({ where: { id: run.id }, data: { status: "FAILED", finishedAt: new Date() } }).catch(() => {});
+        await db.provisioningRun.update({ where: { id: runId }, data: { status: "FAILED", finishedAt: new Date() } }).catch(() => {});
         throw e;
     } finally {
         running.delete(tenantId);
+    }
+}
+
+/**
+ * Run steps for a tenant that is being created: tenant → ACTIVE on success, FAILED + lastError on failure.
+ */
+export async function runTenantProvisioning(tenantId: string, runId: string, steps: Step[]): Promise<void> {
+    const db = controlDb();
+    await db.tenant.update({ where: { id: tenantId }, data: { status: "PROVISIONING", lastError: null } });
+    try {
+        await runSteps(runId, tenantId, steps);
+        const t = await db.tenant.update({ where: { id: tenantId }, data: { status: "ACTIVE" } });
+        logger.success("Business", `Tenant ${t.dbName} provisioned`);
+    } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        await db.tenant.update({ where: { id: tenantId }, data: { status: "FAILED", lastError: message } }).catch(() => {});
+        logger.error("Business", `Provisioning tenant ${tenantId} failed: ${message}`);
+        throw e;
     }
 }
 
@@ -96,7 +132,7 @@ function assertPassword(pw: string): void {
     if (!/^[A-Za-z0-9_-]{24,64}$/.test(pw)) throw new Error("Refusing unexpected tenant DB password format");
 }
 
-function tenantSteps(tenantId: string, dbName: string, dbUser: string, getPassword: () => string): Step[] {
+export function tenantSteps(tenantId: string, dbName: string, dbUser: string, getPassword: () => string): Step[] {
     assertIdentifier(dbName, "database name");
     assertIdentifier(dbUser, "database user");
     const host = tenantUserHost();
@@ -143,13 +179,11 @@ function tenantSteps(tenantId: string, dbName: string, dbUser: string, getPasswo
     ];
 }
 
-/** Create the tenant record, its database, its MySQL user, and apply the schema. */
-export async function createTenant(input: CreateTenantInput): Promise<{ tenantId: string; runId: string }> {
+/** Insert the tenant row (PROVISIONING) with a fresh encrypted DB password. Nothing is created in MySQL yet. */
+export async function createTenantRecord(input: CreateTenantInput): Promise<{ tenantId: string; dbName: string; dbUser: string; password: string }> {
     const { dbName, dbUser } = tenantNames(input.slug);
     const password = newDbPassword();
-    const db = controlDb();
-
-    const tenant = await db.tenant.create({
+    const tenant = await controlDb().tenant.create({
         data: {
             slug: input.slug,
             name: input.name,
@@ -166,31 +200,31 @@ export async function createTenant(input: CreateTenantInput): Promise<{ tenantId
             status: "PROVISIONING",
         },
     });
-
-    return { tenantId: tenant.id, runId: await provision(tenant.id, dbName, dbUser, () => password) };
+    return { tenantId: tenant.id, dbName, dbUser, password };
 }
 
-/** Re-run provisioning for a FAILED (or PROVISIONING) tenant. */
-export async function retryTenant(tenantId: string): Promise<string> {
+/** Database steps for an existing tenant row, using its stored (encrypted) password. */
+export async function storedTenantSteps(tenantId: string): Promise<Step[]> {
     const t = await controlDb().tenant.findUniqueOrThrow({ where: { id: tenantId } });
     if (t.status === "ARCHIVED") throw new Error("Tenant is archived");
-    return provision(t.id, t.dbName, t.dbUser, () => decryptData(t.dbPasswordEnc));
+    return tenantSteps(t.id, t.dbName, t.dbUser, () => decryptData(t.dbPasswordEnc));
 }
 
-async function provision(tenantId: string, dbName: string, dbUser: string, getPassword: () => string): Promise<string> {
-    const db = controlDb();
-    await db.tenant.update({ where: { id: tenantId }, data: { status: "PROVISIONING", lastError: null } });
-    try {
-        const runId = await executeRun(tenantId, "CREATE_TENANT", tenantSteps(tenantId, dbName, dbUser, getPassword));
-        await db.tenant.update({ where: { id: tenantId }, data: { status: "ACTIVE" } });
-        logger.success("Business", `Tenant ${dbName} provisioned`);
-        return runId;
-    } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        await db.tenant.update({ where: { id: tenantId }, data: { status: "FAILED", lastError: message } }).catch(() => {});
-        logger.error("Business", `Provisioning ${dbName} failed: ${message}`);
-        throw e;
-    }
+/** CLI: create the tenant record, its database, its MySQL user, and apply the schema (no business). */
+export async function createTenant(input: CreateTenantInput): Promise<{ tenantId: string; runId: string }> {
+    const { tenantId, dbName, dbUser, password } = await createTenantRecord(input);
+    const steps = tenantSteps(tenantId, dbName, dbUser, () => password);
+    const runId = await beginRun(tenantId, "CREATE_TENANT", steps.map((s) => s.key));
+    await runTenantProvisioning(tenantId, runId, steps);
+    return { tenantId, runId };
+}
+
+/** CLI: re-run the database steps for a FAILED (or PROVISIONING) tenant. */
+export async function retryTenant(tenantId: string): Promise<string> {
+    const steps = await storedTenantSteps(tenantId);
+    const runId = await beginRun(tenantId, "CREATE_TENANT", steps.map((s) => s.key));
+    await runTenantProvisioning(tenantId, runId, steps);
+    return runId;
 }
 
 /** Apply pending tenant migrations to one tenant. */

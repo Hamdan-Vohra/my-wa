@@ -1,6 +1,6 @@
 # Business Automation Module — Implementation Plan
 
-Status: **v3, all decisions made; Phase 1 (privacy) and Phase 2 (data layer) implemented** (2026-11-27). First business type:
+Status: **v3, all decisions made; Phases 1–4 implemented** (P3, P4: 2026-12-05). First business type:
 **Sports Indoor / Ground Booking** (24/7 slots).
 
 ## 0. Decisions (from review)
@@ -435,3 +435,71 @@ suggest shipping it first.
   tenant user denied DDL, other tenants' DBs, the control plane and
   `mysql.user`; upgrade with a 0002 migration across tenants; modified-migration
   detection; retry after the tenant user was removed; drop removes the DB and user.
+
+---
+
+## 16. Phase 3 implementation notes
+
+* **Control migration `0002_run_input_step_order.sql`:** `provisioning_runs.input` (the validated request, so Retry replays it) and `provisioning_steps.position` (display order). `omitApi` preview is enabled so `dbPasswordEnc` never leaves the API.
+* **Code:**
+  * `requests.ts` (zod request schemas, client-safe)
+  * `provisioning.ts` (orchestrator: `startCreateTenant`, `startAddBusiness`, `retryLatestRun`, `deleteTenant`, `eligibleSessions`)
+  * `types/sports-booking/{config,seed,templates}.ts`, `types/registry.ts`
+  * `steps.ts` (client-safe step labels)
+  * `api.ts` (`superadminRoute` wrapper)
+  * `db/provisioner.ts` is split into `beginRun` (creates the run, takes the per-tenant lock) and `runSteps`. The lock lives on `globalThis`, so the custom server and Next.js route modules share it.
+* **Steps:** `create_database`, `create_db_user`, `apply_migrations`, `verify_tenant_access`, `link_session`, `create_business`, `seed_business`. Add-business runs only the last three.
+* **Runs:** they execute in the background inside the server process, and the UI polls `GET /api/business/runs/:id` every second. Socket progress was not needed.
+* **Retry:** re-runs the latest run with its stored input. A run left RUNNING by a restart is marked FAILED ("Interrupted") first.
+* **Seeding:**
+  * Replaces the setup rows of the business in one transaction, so retries are safe.
+  * Open 24/7 means no `operating_hours` rows.
+  * Pricing: off-peak 00:00–24:00 at priority 0, peak at 10 (may cross midnight), weekend (Sat and Sun) all day at 20.
+  * The contact becomes the OWNER staff member with `canVerifyPayments`.
+  * 9 default message templates.
+* **Eligible sessions:** sessions the SUPERADMIN owns, not linked to another tenant. An entry code must be unique per number, which is pre-checked.
+* **Not in P3:**
+  * slot generation (P4);
+  * `GET /api/business/types`, since the registry is static in the wizard;
+  * unlinking a single session, or editing a business after creation (P6);
+  * i18n of the business pages (English only for now).
+* **Verified on a disposable MySQL with the production build:**
+  * auth: 401 / 403 / 200;
+  * validation errors and session ownership;
+  * create (7 steps, data checked in `biz_*`);
+  * duplicate slug / business slug / entry code rejected;
+  * a second business on the same number, and a third on a second number;
+  * pause / resume;
+  * forced failure, fix, then Retry to ACTIVE;
+  * delete with session release;
+  * the live control DB matches `control.prisma` exactly.
+* **Build note:** Turbopack warns that the generated Prisma clients cause whole-project file tracing. This is harmless. At runtime the clients resolve their engine from `process.cwd()/src/generated/*`, which works locally and in Docker (`/app`).
+
+
+## 17. Phase 4 implementation notes
+
+* Code: `src/modules/business/booking/`. `time.ts` (Intl time-zone math, no new dependency),
+  `pricing.ts`, `slots.ts` (pure generation) and `engine.ts` (DB). `jobs.ts` schedules the jobs.
+* Slot generation: no `operating_hours` rows means 24/7, and facility rows replace business-wide rows for that day.
+  A close time at or before the open time runs past midnight. Slots start at opening and step by duration + buffer.
+  A slot must end by closing time. Slots are created from now until local midnight after the last
+  bookable day. Slots in a blackout are created `BLOCKED`. If a DST jump maps two wall times to one
+  instant, only one slot is made. Inserts use `skipDuplicates` on `(facility_id, starts_at)`.
+* Pricing: a rule that wraps past midnight counts its after-midnight part on the day it started.
+  Higher priority wins, then a facility-specific rule. No match gives price 0.
+* Holds: `holdSlots` locks the slot rows (`SELECT … FOR UPDATE ORDER BY id`) and checks that they are AVAILABLE,
+  back to back on one facility (gap = buffer), within `max_slots_per_booking`, and start after now +
+  `min_advance_min`, and that the customer is not blocked. It then creates a PENDING booking (`BK-XXXXX`, no 0/O/1/I/L, retried on a
+  collision) and sets the slots HELD until now + `hold_timeout_min`. Lock order is always booking → slots.
+* Manual payments (D3): `recordPayment` (slots must still be held), `verifyPayment` (PAID/PARTIAL, confirms
+  a PENDING booking), `rejectPayment` (restarts the hold). A booking with a PENDING payment never expires.
+  `confirmBooking` queues a REMINDER at start − `reminder_before_min`. `cancelBooking` frees the slots and
+  cancels queued notifications.
+* Jobs: holds every minute (ACTIVE + PAUSED tenants). Slots run hourly at :05 and once at startup instead of
+  nightly, so downtime never leaves gaps. Each job skips a run while its previous run is still going.
+  Queued notifications (`HOLD_EXPIRY`, `REMINDER`) are **sent in phase 5**.
+* Provisioning step `generate_slots` was added after `seed_business` (create tenant and add business).
+* API: `GET /api/business/businesses/:bid/slots`. CLI: `sync-slots`.
+* Tests: 14 unit tests (`business-booking.test.ts`) and 9 MySQL tests (`business-booking-db.test.ts`, skipped without
+  `BUSINESS_TEST_MYSQL_URL`). The MySQL tests cover 20 parallel holds of one slot (exactly 1 wins), overlapping 2-slot holds, expiry,
+  and the payment, cancel and complete paths. They run as a DML-only user, like a real tenant.
