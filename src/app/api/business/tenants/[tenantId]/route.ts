@@ -1,5 +1,6 @@
-import { invalidateSessionRuntime } from "@/modules/business/whatsapp/runtime";
 import { z } from "zod";
+import { updateTenant } from "@/modules/business/editing";
+import { tenantPatchSchema } from "@/modules/business/requests";
 import { prisma } from "@/lib/prisma";
 import { controlDb } from "@/modules/business/db/clients";
 import { isRunInProgress } from "@/modules/business/db/provisioner";
@@ -37,32 +38,15 @@ export const GET = superadminRoute<P>(async ({ params }) => {
     });
 });
 
-const patchSchema = z.object({
-    status: z.enum(["ACTIVE", "PAUSED"]).optional(),
-    name: z.string().trim().min(2).max(120).optional(),
-    contactName: z.string().trim().max(120).nullable().optional(),
-    contactPhone: z.string().trim().max(32).nullable().optional(),
-    contactEmail: z.union([z.literal(""), z.email().max(191)]).nullable().optional(),
-    notes: z.string().trim().max(2000).nullable().optional(),
-});
-
-/** PATCH /api/business/tenants/{tenantId}: pause / resume, edit name and contact details. */
+/**
+ * PATCH /api/business/tenants/{tenantId}: pause / resume, edit client name and contact details.
+ * The OWNER entry in each business's staff list follows the contact name/phone unless syncOwner is false.
+ */
 export const PATCH = superadminRoute<P>(async ({ request, params }) => {
-    const parsed = patchSchema.safeParse(await readJson(request));
+    const parsed = tenantPatchSchema.safeParse(await readJson(request));
     if (!parsed.success) throw new BusinessError(firstIssue(parsed.error), 400);
-    const tenant = await controlDb().tenant.findUnique({ where: { id: params.tenantId } });
-    if (!tenant) throw new BusinessError("Tenant not found", 404);
-    const { status, contactEmail, ...rest } = parsed.data;
-    if (status && tenant.status !== "ACTIVE" && tenant.status !== "PAUSED") {
-        throw new BusinessError(`A ${tenant.status} tenant can't be paused or resumed`, 409);
-    }
-    const updated = await controlDb().tenant.update({
-        where: { id: tenant.id },
-        data: { ...rest, ...(status ? { status } : {}), ...(contactEmail !== undefined ? { contactEmail: contactEmail || null } : {}) },
-        omit: { dbPasswordEnc: true },
-    });
-    invalidateSessionRuntime(); // bot picks up pause/resume immediately
-    return ok(updated, "Tenant updated");
+    const r = await updateTenant(params.tenantId, parsed.data);
+    return ok({ ...r.tenant, owner: r.owner }, "Tenant updated");
 });
 
 const deleteSchema = z.object({ confirmSlug: z.string(), releaseSessions: z.boolean().optional() });

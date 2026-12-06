@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { addBusinessRequestSchema, createTenantRequestSchema, firstIssue } from "../../modules/business/requests";
+import { addBusinessRequestSchema, businessPatchSchema, createTenantRequestSchema, firstIssue, normalizePhone, tenantPatchSchema } from "../../modules/business/requests";
 import { toMinutes } from "../../modules/business/types/sports-booking/config";
 import { loadMigrations } from "../../modules/business/db/migrator";
 import { STEP_LABELS } from "../../modules/business/steps";
@@ -121,5 +121,32 @@ describe("step labels", () => {
         for (const key of ["create_database", "create_db_user", "apply_migrations", "verify_tenant_access", "link_session", "create_business", "seed_business"]) {
             assert.ok(STEP_LABELS[key], key);
         }
+    });
+});
+
+describe("phone numbers and edit requests", () => {
+    it("normalises international numbers and rejects local ones", () => {
+        assert.equal(normalizePhone("+92 300-1234567"), "923001234567");
+        assert.equal(normalizePhone("0092 (300) 1234567"), "923001234567");
+        assert.equal(normalizePhone("923001234567"), "923001234567");
+        assert.equal(normalizePhone("03001234567"), null);
+        assert.equal(normalizePhone("12345"), null);
+        assert.equal(normalizePhone("+92300abc4567"), null);
+    });
+
+    it("stores the wizard's contact phone as digits", () => {
+        const r = createTenantRequestSchema.parse(valid);
+        assert.equal(r.tenant.contactPhone, "923001234567");
+        const bad = createTenantRequestSchema.safeParse({ ...valid, tenant: { ...valid.tenant, contactPhone: "0300 1234567" } });
+        assert.ok(!bad.success && /international/.test(firstIssue(bad.error)));
+    });
+
+    it("parses tenant and business patches", () => {
+        assert.deepEqual(tenantPatchSchema.parse({ contactPhone: "", contactEmail: "", notes: "  " }), { contactPhone: null, contactEmail: null, notes: null });
+        assert.deepEqual(tenantPatchSchema.parse({ name: " Arena " }), { name: "Arena" });
+        assert.equal(businessPatchSchema.parse({ entryCode: "arena1" }).entryCode, "ARENA1");
+        assert.ok(!businessPatchSchema.safeParse({ settings: { maxAdvanceDays: 0 } }).success);
+        assert.ok(!businessPatchSchema.safeParse({ settings: { slotDurationMin: 30 } }).data?.settings?.hasOwnProperty("slotDurationMin"), "slot length is not editable");
+        assert.equal(businessPatchSchema.parse({ staff: [{ name: "A", phone: "+92 300 1234567", role: "OWNER", notifyOnBooking: true, canVerifyPayments: true }] }).staff?.[0].phone, "923001234567");
     });
 });

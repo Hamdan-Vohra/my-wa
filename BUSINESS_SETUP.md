@@ -174,6 +174,31 @@ SUPERADMIN only: **Sidebar → Business → Business Automation** (`/dashboard/b
 
 **One number, several businesses:** add a second business on the same number with a different entry code. Customers start with `wa.me/<number>?text=<ENTRY CODE>`.
 
+### Editing after setup
+
+- **Client** (tenant page → Details → **Edit**):
+  - You can change the client name (venue or company), the owner/contact name, the owner's WhatsApp phone, the email and the notes.
+  - By default the owner entry in every business's staff list follows the new name and phone, so alerts and OK/NO commands move to the new phone. Untick the option to leave the staff lists alone.
+- **Business** (tenant page → pencil icon next to a business). Each card saves on its own.
+  - **Business:**
+    - **Name and pause/resume.** Pausing one business keeps the others on the same number working.
+    - **Entry code.** Old `wa.me` links with the previous code stop picking this business.
+    - **WhatsApp number.** Moving the business to a personal session switches that session to business mode and deletes its stored chats; you must tick the confirmation. Customers then message the new number. Chats with the old number stay in the client's history.
+  - **Venue details:** phone, address, city, Google Maps link, payment instructions, policies.
+  - **Staff:** add, edit or remove numbers. You choose per number whether it gets alerts and whether it can approve payments.
+  - **Payment methods:** add or remove them, set account details, switch them on or off. Cash at venue enables the customer's `cash` reply.
+  - **Booking rules:**
+    - hold time, max slots per booking, minimum notice and reminder time;
+    - bookable days ahead, where slots are added or removed right away.
+  - **Courts:** rename them, or switch one off to hide it from customers; its existing bookings stay.
+- **Phone numbers** must be in international format with the country code, e.g. `+923001234567`. They are stored as digits. A local `0300…` number is rejected because WhatsApp alerts can't reach it.
+- **Not editable** after setup:
+  - the database slug, time zone and currency;
+  - slot length, buffer, opening hours and prices.
+
+  These would change slots that are already generated or booked. They belong to the business dashboard (phase 6).
+- **Unused numbers:** when no business uses a linked number any more, an unlink icon appears next to it. Unlinking can switch it back to personal mode.
+
 ---
 
 ## 7b. The WhatsApp booking bot
@@ -250,7 +275,8 @@ For the control database, use `prisma/business/control.prisma`, `wa_akg_business
 ```bash
 docker run -d --name biz-test -e MYSQL_ROOT_PASSWORD=testpw -p 127.0.0.1:33309:3306 mysql:8.0
 BUSINESS_TEST_MYSQL_URL="mysql://root:testpw@127.0.0.1:33309/mysql" \
-  npx tsx --test src/lib/__tests__/business-booking-db.test.ts src/lib/__tests__/business-whatsapp-db.test.ts
+  npx tsx --test --test-force-exit src/lib/__tests__/business-booking-db.test.ts src/lib/__tests__/business-whatsapp-db.test.ts \
+  src/lib/__tests__/business-editing-db.test.ts
 docker rm -f biz-test
 ```
 

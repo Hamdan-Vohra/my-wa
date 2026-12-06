@@ -9,6 +9,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
     AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
     AlertDialogHeader, AlertDialogTitle,
@@ -18,7 +21,7 @@ import { StepList, type Run } from "@/components/business/run-progress";
 import { RUN_KIND_LABELS } from "@/modules/business/steps";
 import { toast } from "sonner";
 import {
-    Building2, ChevronLeft, Loader2, Plus, Pause, Play, RotateCcw, Trash2, Smartphone, Store, History, ChevronDown,
+    Building2, ChevronLeft, Loader2, Plus, Pause, Play, RotateCcw, Trash2, Smartphone, Store, History, ChevronDown, Pencil, Unlink,
 } from "lucide-react";
 
 interface TenantDetail {
@@ -34,6 +37,7 @@ interface TenantDetail {
     contactName: string | null;
     contactPhone: string | null;
     contactEmail: string | null;
+    notes: string | null;
     lastError: string | null;
     createdAt: string;
     inProgress: boolean;
@@ -67,6 +71,10 @@ export default function TenantDetailPage() {
     const [deleteOpen, setDeleteOpen] = useState(false);
     const [confirmSlug, setConfirmSlug] = useState("");
     const [releaseSessions, setReleaseSessions] = useState(true);
+    const [editOpen, setEditOpen] = useState(false);
+    const [edit, setEdit] = useState({ name: "", contactName: "", contactPhone: "", contactEmail: "", notes: "", syncOwner: true });
+    const [unlinkTarget, setUnlinkTarget] = useState<{ waSessionId: string; name: string } | null>(null);
+    const [unlinkRelease, setUnlinkRelease] = useState(true);
 
     const apply = useCallback((r: Loaded) => {
         if (r.notFound) setNotFound(true);
@@ -110,6 +118,27 @@ export default function TenantDetailPage() {
     const retry = async () => {
         const data = await call(`/api/business/tenants/${tenantId}/retry`, { method: "POST" }, "Retry started");
         if (data) { setOpenRun(data.runId); load(); }
+    };
+    const openEdit = () => {
+        if (!tenant) return;
+        setEdit({
+            name: tenant.name, contactName: tenant.contactName ?? "", contactPhone: tenant.contactPhone ? `+${tenant.contactPhone.replace(/^\+/, "")}` : "",
+            contactEmail: tenant.contactEmail ?? "", notes: tenant.notes ?? "", syncOwner: true,
+        });
+        setEditOpen(true);
+    };
+    const saveEdit = async () => {
+        const data = await call(`/api/business/tenants/${tenantId}`, { method: "PATCH", body: JSON.stringify(edit) }, "Client updated");
+        if (!data) return;
+        const o = data.owner as { updated: number; added: number };
+        if (o.updated || o.added) toast.info(`Owner in staff lists: ${o.updated} updated${o.added ? `, ${o.added} added` : ""}`);
+        setEditOpen(false);
+        load();
+    };
+    const unlink = async () => {
+        if (!unlinkTarget) return;
+        const ok = await call(`/api/business/tenants/${tenantId}/sessions/${unlinkTarget.waSessionId}`, { method: "DELETE", body: JSON.stringify({ release: unlinkRelease }) }, "WhatsApp number unlinked");
+        if (ok) { setUnlinkTarget(null); load(); }
     };
     const remove = async () => {
         const data = await call(`/api/business/tenants/${tenantId}`, { method: "DELETE", body: JSON.stringify({ confirmSlug, releaseSessions }) }, "Tenant deleted");
@@ -166,10 +195,16 @@ export default function TenantDetailPage() {
 
             <div className="grid gap-4 lg:grid-cols-3">
                 <Card>
-                    <CardHeader><CardTitle className="text-base">Details</CardTitle></CardHeader>
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0">
+                        <CardTitle className="text-base">Details</CardTitle>
+                        {(tenant.status === "ACTIVE" || tenant.status === "PAUSED") && (
+                            <Button size="sm" variant="outline" disabled={busy} onClick={openEdit}><Pencil className="h-3.5 w-3.5 mr-1" /> Edit</Button>
+                        )}
+                    </CardHeader>
                     <CardContent className="grid gap-3 text-sm">
                         <Info k="Slug" v={tenant.slug} mono />
-                        <Info k="Contact" v={[tenant.contactName, tenant.contactPhone, tenant.contactEmail].filter(Boolean).join(" · ")} />
+                        <Info k="Owner / contact" v={[tenant.contactName, tenant.contactPhone && `+${tenant.contactPhone.replace(/^\+/, "")}`, tenant.contactEmail].filter(Boolean).join(" · ")} />
+                        {tenant.notes && <Info k="Notes" v={tenant.notes} />}
                         <Info k="Timezone / currency" v={`${tenant.timezone} · ${tenant.currency}`} />
                         <Info k="Created" v={fmt(tenant.createdAt)} />
                     </CardContent>
@@ -182,18 +217,29 @@ export default function TenantDetailPage() {
                     </CardHeader>
                     <CardContent className="space-y-2">
                         {tenant.sessions.length === 0 && <p className="text-sm text-muted-foreground">None linked yet.</p>}
+                        {tenant.sessions.some((s) => s.wa && s.wa.status !== "CONNECTED") && (
+                            <p className="text-xs text-muted-foreground">Not connected: open Sessions and scan the QR with the bot phone (WhatsApp → Linked devices).</p>
+                        )}
                         {tenant.sessions.map((s) => (
                             <div key={s.id} className="flex items-center justify-between gap-2 rounded-lg border p-2.5 text-sm">
                                 <div className="min-w-0">
                                     <div className="font-medium truncate">{s.wa?.name ?? s.label ?? s.waSessionId}</div>
                                     <div className="text-xs text-muted-foreground font-mono truncate">{s.waSessionId}</div>
                                 </div>
-                                {s.wa ? (
-                                    <div className="flex flex-col items-end gap-1 shrink-0">
-                                        <StatusBadge status={s.wa.status === "CONNECTED" ? "ACTIVE" : s.wa.status} />
-                                        <span className="text-[11px] text-muted-foreground">{s.wa.mode.toLowerCase()}</span>
-                                    </div>
-                                ) : <span className="text-xs text-destructive">session deleted</span>}
+                                <div className="flex items-center gap-1 shrink-0">
+                                    {s.wa ? (
+                                        <div className="flex flex-col items-end gap-1">
+                                            <StatusBadge status={s.wa.status === "CONNECTED" ? "ACTIVE" : s.wa.status} />
+                                            <span className="text-[11px] text-muted-foreground">{s.wa.mode.toLowerCase()}</span>
+                                        </div>
+                                    ) : <span className="text-xs text-destructive">session deleted</span>}
+                                    {!tenant.businesses.some((b) => b.tenantSession.waSessionId === s.waSessionId) && (
+                                        <Button variant="ghost" size="icon" aria-label="Unlink number" title="No business uses this number: unlink it" disabled={busy}
+                                            onClick={() => { setUnlinkRelease(true); setUnlinkTarget({ waSessionId: s.waSessionId, name: s.wa?.name ?? s.label ?? s.waSessionId }); }}>
+                                            <Unlink className="h-4 w-4" />
+                                        </Button>
+                                    )}
+                                </div>
                             </div>
                         ))}
                     </CardContent>
@@ -210,7 +256,14 @@ export default function TenantDetailPage() {
                             <div key={b.id} className="rounded-lg border p-2.5 text-sm">
                                 <div className="flex items-center justify-between gap-2">
                                     <span className="font-medium truncate">{b.name}</span>
-                                    <StatusBadge status={b.status} />
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        <StatusBadge status={b.status} />
+                                        {(tenant.status === "ACTIVE" || tenant.status === "PAUSED") && (
+                                            <Button variant="ghost" size="icon" className="h-7 w-7" aria-label={`Edit ${b.name}`} asChild>
+                                                <Link href={`/dashboard/business/${tenant.id}/b/${b.id}`}><Pencil className="h-3.5 w-3.5" /></Link>
+                                            </Button>
+                                        )}
+                                    </div>
                                 </div>
                                 <div className="mt-1 text-xs text-muted-foreground">
                                     code <span className="font-mono text-foreground">{b.entryCode}</span> · {sessionName(b.tenantSession.waSessionId)}
@@ -245,6 +298,61 @@ export default function TenantDetailPage() {
                 </CardContent>
             </Card>
 
+            <Dialog open={editOpen} onOpenChange={setEditOpen}>
+                <DialogContent>
+                    <DialogHeader>
+                        <DialogTitle>Edit client</DialogTitle>
+                        <DialogDescription>The database slug, time zone and currency can&apos;t be changed after setup.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-3">
+                        <EditField label="Client name (venue or company)">
+                            <Input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
+                        </EditField>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <EditField label="Owner / contact name">
+                                <Input value={edit.contactName} onChange={(e) => setEdit({ ...edit, contactName: e.target.value })} />
+                            </EditField>
+                            <EditField label="Owner WhatsApp phone" hint="With country code, e.g. +923001234567">
+                                <Input value={edit.contactPhone} placeholder="+923001234567" onChange={(e) => setEdit({ ...edit, contactPhone: e.target.value })} />
+                            </EditField>
+                        </div>
+                        <EditField label="Email (optional)">
+                            <Input type="email" value={edit.contactEmail} onChange={(e) => setEdit({ ...edit, contactEmail: e.target.value })} />
+                        </EditField>
+                        <EditField label="Notes (only visible here)">
+                            <Textarea rows={2} value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} />
+                        </EditField>
+                        <label className="flex gap-2 text-sm cursor-pointer">
+                            <Checkbox className="mt-0.5" checked={edit.syncOwner} onCheckedChange={(v) => setEdit({ ...edit, syncOwner: v === true })} />
+                            <span>Also update the owner in every business&apos;s staff list (booking alerts and OK / NO commands go to this phone)</span>
+                        </label>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="outline" disabled={busy} onClick={() => setEditOpen(false)}>Cancel</Button>
+                        <Button disabled={busy || edit.name.trim().length < 2} onClick={saveEdit}>
+                            {busy && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} Save
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <AlertDialog open={!!unlinkTarget} onOpenChange={(o) => { if (!o) setUnlinkTarget(null); }}>
+                <AlertDialogContent>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Unlink {unlinkTarget?.name}?</AlertDialogTitle>
+                        <AlertDialogDescription>No business uses this number any more. Unlinking frees it for another client or personal use.</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <label className="flex gap-2 text-sm cursor-pointer">
+                        <Checkbox className="mt-0.5" checked={unlinkRelease} onCheckedChange={(v) => setUnlinkRelease(v === true)} />
+                        <span>Switch it back to personal mode (it starts storing chats in WA-AKG again)</span>
+                    </label>
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                        <Button disabled={busy} onClick={unlink}>{busy && <Loader2 className="h-4 w-4 mr-2 animate-spin" />} Unlink</Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+
             <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -274,6 +382,16 @@ export default function TenantDetailPage() {
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
+        </div>
+    );
+}
+
+function EditField({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+    return (
+        <div className="space-y-1.5">
+            <Label className="text-xs">{label}</Label>
+            {children}
+            {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
         </div>
     );
 }
