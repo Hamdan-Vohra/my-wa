@@ -59,9 +59,10 @@ model Tenant {
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
 
-  sessions   TenantSession[]
-  businesses Business[]
-  runs       ProvisioningRun[]
+  sessions       TenantSession[]
+  businesses     Business[]
+  runs           ProvisioningRun[]
+  portalAccounts PortalAccount[]
 
   @@map("tenants")
 }
@@ -130,4 +131,65 @@ model ProvisioningStep {
 
   @@unique([runId, stepKey])
   @@map("provisioning_steps")
+}
+
+// ───────────── Business portal (owners and staff, plan §19) ─────────────
+
+enum PortalAccountStatus {
+  ACTIVE
+  DISABLED // no staff row left for this phone
+}
+
+/// One login per (client, phone). Kept in sync with the staff lists of the client's businesses;
+/// what the account may do is read from those staff rows on every request.
+model PortalAccount {
+  id           String              @id @default(cuid())
+  tenantId     String
+  phone        String              @db.VarChar(20) // digits, international format
+  name         String              @db.VarChar(120)
+  status       PortalAccountStatus @default(ACTIVE)
+  passwordHash String?             @db.VarChar(100)
+  failedLogins Int                 @default(0)
+  lockedUntil  DateTime?
+  lastLoginAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+
+  tenant   Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessions PortalSession[]
+
+  @@unique([tenantId, phone])
+  @@index([phone])
+  @@map("portal_accounts")
+}
+
+/// WhatsApp login codes, per phone (a phone may belong to several clients).
+model PortalLoginCode {
+  id        String    @id @default(cuid())
+  phone     String    @db.VarChar(20)
+  codeHash  String    @db.VarChar(64) // sha256(salt + code)
+  salt      String    @db.VarChar(32)
+  attempts  Int       @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([phone, createdAt])
+  @@map("portal_login_codes")
+}
+
+model PortalSession {
+  id         String   @id @db.VarChar(64) // sha256 of the cookie token
+  accountId  String
+  createdAt  DateTime @default(now())
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  ip         String?  @db.VarChar(64)
+  userAgent  String?  @db.VarChar(255)
+
+  account PortalAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId])
+  @@index([expiresAt])
+  @@map("portal_sessions")
 }

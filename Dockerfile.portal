@@ -1,0 +1,35 @@
+# Business portal for owners and staff (docs/BUSINESS_AUTOMATION_PLAN.md §19).
+# Built from the repository root: docker compose builds it as the "portal" service.
+FROM node:26-alpine AS builder
+RUN apk add --no-cache openssl ca-certificates
+WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV NODE_ENV=production
+
+COPY package*.json ./
+COPY prisma ./prisma/
+RUN npm ci --include=dev --legacy-peer-deps && npm cache clean --force
+
+COPY . .
+# Only the business clients are needed; the portal never touches WA-AKG's own database
+RUN npx prisma generate --schema prisma/business/control.prisma \
+ && npx prisma generate --schema prisma/business/tenant.prisma \
+ && npx next build portal && rm -rf portal/.next/cache \
+ && npm prune --omit=dev
+
+FROM node:26-alpine AS runner
+RUN apk add --no-cache openssl ca-certificates
+WORKDIR /app
+COPY --from=builder --chown=node:node /app/package*.json ./
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/portal/.next ./portal/.next
+COPY --from=builder --chown=node:node /app/portal/next.config.ts /app/portal/tsconfig.json /app/portal/postcss.config.mjs ./portal/
+# Prisma loads its engines from here at runtime
+COPY --from=builder --chown=node:node /app/src/generated/business-control ./src/generated/business-control
+COPY --from=builder --chown=node:node /app/src/generated/business-tenant ./src/generated/business-tenant
+USER node
+ENV NODE_ENV=production
+ENV PORT=3001
+ENV HOSTNAME=0.0.0.0
+EXPOSE 3001
+CMD ["sh", "-c", "node node_modules/next/dist/bin/next start portal --port ${PORT}"]

@@ -4,12 +4,14 @@ import { controlDb, tenantDb } from "../db/clients";
 import { completePastBookings, releaseExpiredHolds, syncBusinessSlots } from "./engine";
 import { sendDueNotifications } from "../whatsapp/notifier";
 import type { WaPort } from "../whatsapp/port";
+import { syncPortalAccountsQuietly } from "../portal/accounts";
 
 /*
  * Background jobs for the booking engine (plan §7), on the existing node-cron.
  *   every minute     release expired holds (ACTIVE and PAUSED tenants), then send due WhatsApp
  *                    notifications (reminders, hold-expired notices) for ACTIVE tenants
- *   hourly at :05    create slots for the booking window, delete past free slots, complete ended bookings
+ *   hourly at :05    create slots for the booking window, delete past free slots, complete ended bookings,
+ *                    sync portal logins with the staff lists
  *                    (hourly instead of nightly so a restart or a missed run never leaves gaps)
  * A run is skipped if the previous one of the same job is still going. One tenant failing doesn't stop
  * the others.
@@ -69,6 +71,7 @@ export async function runSlotJob(now = new Date()) {
                 summary.push({ tenant: t.slug, business: b.slug, ...r });
             }
             await completePastBookings(db, now);
+            await syncPortalAccountsQuietly(t.id);
         } catch (e) {
             logger.warn("Business", `Slot job failed for tenant ${t.slug}: ${e instanceof Error ? e.message : e}`);
         }

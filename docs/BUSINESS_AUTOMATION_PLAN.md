@@ -1,6 +1,6 @@
 # Business Automation Module — Implementation Plan
 
-Status: **v3, all decisions made; Phases 1–5 implemented** (P3–P5: 2026-12-05). First business type:
+Status: **v3, all decisions made; Phases 1–5 implemented** (P3–P5: 2026-12-05); Phase 6 business portal designed (§19), 6a implemented (2026-12-06). First business type:
 **Sports Indoor / Ground Booking** (24/7 slots).
 
 ## 0. Decisions (from review)
@@ -367,7 +367,8 @@ src/app/dashboard/business/**
 | **P3 Provisioning API + wizard** | tenants/businesses API, run/steps, connect the existing wizard UI, tenant detail page | Automate creates a working tenant end to end |
 | **P4 Booking engine** | slots, pricing, holds with row locks, jobs (§7) | unit tests for slot generation, pricing, and parallel booking of the same slot |
 | **P5 WhatsApp flow** | router + flow (§1, §8), templates, staff alerts, manual payment verification | full booking over WhatsApp on a shared number with 2 businesses |
-| **P6 Business dashboard** | bookings grid, payments, customers, conversations | operator can run a day from the dashboard |
+| **P6 Business portal** | separate service for owners/staff (§19): 6a login + roles, 6b bookings grid/list + payments, 6c customers + chats, 6d analytics | owner/staff can run a day from the portal |
+| **P7 Booking prompts** | automatic WhatsApp prompts from booking patterns, opt-out, limits (§19.7) | regulars get a prompt for their usual slot, nobody else |
 
 P1 is independent of the rest and fixes the privacy issue immediately, so I
 suggest shipping it first.
@@ -533,3 +534,135 @@ suggest shipping it first.
   handoff, bot-echo filtering, self-chat commands, the reminder sender, and silence while paused.
 * Not covered automatically: a real WhatsApp connection (needs a phone). `socketPort` is thin: send with an id,
   download media, own JIDs.
+
+---
+
+## 19. Phase 6: business portal (design, 2026-12-06)
+
+A separate web app for each client's **owner and staff**, apart from the WA-AKG admin dashboard
+(which stays SUPERADMIN only).
+
+### 19.1 Service
+
+* `portal/` in this repo: its own Next.js app, Docker service `portal` and port (`PORTAL_PORT`, default 3001).
+  It shares `node_modules` and the business modules (`src/modules/business/{db,booking,whatsapp/format}`)
+  through the `@/` alias, and it has its own tsconfig, eslint rules and Dockerfile.
+* It must **never import** `@/lib/prisma`, `@/lib/auth`, `@/modules/whatsapp/*` or `@/app/*`. ESLint
+  enforces this with `no-restricted-imports`. The portal container also has no `DATABASE_URL`, so the WA-AKG
+  database is unreachable.
+* Data: the control DB (`BUSINESS_DATABASE_URL`, for accounts and sessions) and the tenant DBs (with the
+  tenant credentials, decrypted with `ENCRYPTION_KEY`). A dedicated MySQL user for the portal is a
+  follow-up.
+* WhatsApp: the portal never holds a socket. It calls the main app's private endpoint
+  `POST /api/internal/business/send` (header `x-portal-secret: PORTAL_INTERNAL_SECRET`, reached over the
+  Docker network at `WA_AKG_INTERNAL_URL`). The main app sends only from a number linked to that business,
+  and only to that business's **staff** (login codes, alerts) or **existing customers** (replies; later,
+  prompts).
+
+### 19.2 Accounts and login (decision: WhatsApp code + optional password)
+
+* `portal_accounts` (control DB): one row per (tenant, phone), kept in sync with the staff lists of the
+  tenant's businesses (`syncPortalAccounts`). It runs after setup, after staff or owner edits, and hourly.
+  A phone with no staff row left is disabled, and its sessions are ended.
+* Login:
+  1. The user enters their phone and receives a 6-digit code on WhatsApp from their business's bot number
+     (5 min expiry, 5 attempts, 1 code a minute and 5 an hour per phone). The answer is the same whether or
+     not the phone is registered.
+  2. **Password**, if the user has set one on their account page: for when the bot number is offline. After
+     5 failed attempts in 15 min the account is locked for 15 min.
+  3. A phone on the staff list of several clients picks the client after the code is checked; client
+     names are never shown before that.
+* Sessions: `portal_sessions` stores a random token's sha256 in an httpOnly, SameSite=Lax cookie (Secure
+  behind https). Sessions last 7 days and can be logged out (one or all). On mutating requests, Origin
+  must match the host.
+
+### 19.3 Authorisation
+
+The client comes from the session, never from the request. Each request re-reads the user's staff rows
+(tenant DB, matched by phone), so removing someone from the staff list cuts access immediately.
+Permissions apply per business:
+
+| | Owner | Manager | Reception |
+|---|---|---|---|
+| Slot grid, booking list, walk-in booking, cancel, block slot | ✓ | ✓ | ✓ |
+| Approve / reject payments | ✓ | if "approve payments" | if "approve payments" |
+| Customers, chats (read + reply), analytics | ✓ | ✓ | – |
+| Staff, venue settings, booking prompts | ✓ | – | – |
+
+### 19.4 Bookings (6b)
+
+* **Grid:** courts across × time down, for one day, in the client's time zone. Cells show free / held /
+  booked / blocked, with customer and payment state.
+* **List:** filters for date range, status, payment state, court and customer.
+* Actions use the existing engine:
+  * walk-in booking (`source = WALK_IN` / `DASHBOARD`);
+  * confirm;
+  * cancel;
+  * approve or reject a payment;
+  * block or unblock a slot.
+
+  The customer is notified on WhatsApp through §19.1.
+
+### 19.5 Customers and chats (6c)
+
+* **Customers:** bookings, spend, last booking, usual day and hour, no-shows, blocked flag.
+* **Chats:** the tenant's own conversation copy. A reply from the portal is sent through §19.1 and stored
+  as STAFF, and the bot steps back for that customer (HUMAN_HANDOFF), the same as a reply from the phone.
+
+### 19.6 Analytics (6d)
+
+* Chats per day; how many turned into bookings.
+* Bookings and revenue by day, week and month; cancellations, no-shows, expired holds.
+* Occupancy per court (booked slots ÷ open slots); a day × hour heat map; average payment approval time.
+* Everything is computed on request from the tenant DB, filtered by business and date range in the
+  client's time zone. Pre-aggregation comes only if it gets slow.
+
+### 19.7 Booking prompts (P7)
+
+* A customer's **usual slot** is a (weekday, hour, court) they booked at least 3 times in the last 8 weeks.
+  When that slot is free for next week and they haven't booked it, they get one prompt
+  (e.g. "Your usual Friday 20:00 on Court 1 is free — reply 1 to book").
+* Limits to protect the number from a WhatsApp ban:
+  * only customers who chatted before;
+  * a `stop` reply sets `marketingOptOut`;
+  * at most 1 prompt per customer a week, and a daily cap per number;
+  * sent only between 10:00 and 21:00 local;
+  * the owner can switch prompts off.
+
+### 19.8 Phase 6a implementation notes (2026-12-06)
+
+* **Main app:**
+  * Control migration `0003_portal.sql` adds `portal_accounts`, `portal_login_codes` and `portal_sessions`.
+    `prisma migrate diff` shows no difference from `control.prisma`.
+  * `src/modules/business/portal/`:
+    * `permissions.ts` (role → permission table, `mergeAccess`);
+    * `accounts.ts` (`syncPortalAccounts`, called from `seed_business`, `updateBusiness` with staff,
+      `updateTenant` owner sync, and the hourly slot job);
+    * `internal.ts` (shared-secret helpers).
+  * `POST /api/internal/business/send`, allowed through `src/proxy.ts`. It sends only from a number linked
+    to the business, only to its staff (STAFF) or existing customers (CUSTOMER), and tries businesses in
+    order until one is connected.
+  * `session-privacy.test.ts` classifies the `internal` group and checks every internal route verifies the
+    secret and never imports `@/lib/prisma`.
+* **Portal** (`portal/`, `npm run portal:dev|build|start`, `Dockerfile.portal`, compose service `portal`):
+  * `src/lib/{session,auth,login,http,rate-limit,wa-akg,finish-login,overview}.ts`.
+  * Pages: `/login`, `/` (business picker), `/b/[id]` (today), `/account`.
+  * `portal/src/proxy.ts` must stay. Without it, Next.js picks up the repository's root `middleware.ts`
+    (WA-AKG's NextAuth). This was caught while checking the build output.
+  * ESLint `no-restricted-imports` keeps the portal away from `@/lib/prisma`, auth, the WhatsApp layer,
+    provisioning and editing.
+  * The root `tsconfig.json` excludes `portal/`; type-check the portal with `npm run portal:typecheck`.
+* **Tests:**
+  * unit: `business-portal.test.ts` (permissions, secret check, pending-cookie signing, limiter);
+  * MySQL: `business-portal-db.test.ts` (7 tests: sync, code throttling, burn after 5 misses, offline
+    fallback to the next client, instant revocation, password lockout, expiry, cascade).
+  * An HTTP run of the built portal against a fake WA-AKG endpoint checked:
+    * the login redirect, the Origin check and the generic answers;
+    * code login, the HttpOnly cookie, and that each role sees its own menu;
+    * a 404 for another client's business;
+    * setting a password, logout and password login.
+* **Not done yet:**
+  * a dedicated MySQL user for the portal (it uses the control DB URL);
+  * password reset when both WhatsApp and the password are unavailable (an admin can remove the password
+    with `UPDATE portal_accounts SET passwordHash = NULL`);
+  * 6b–6d.

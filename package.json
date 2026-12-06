@@ -13,7 +13,11 @@
     "business:migrate": "tsx scripts/business-db.ts migrate",
     "db:studio": "prisma studio",
     "make-admin": "node scripts/setup-admin.js",
-    "test": "tsx --test src/**/__tests__/*.test.ts"
+    "test": "tsx --test src/**/__tests__/*.test.ts",
+    "portal:dev": "next dev portal --port ${PORTAL_PORT:-3001}",
+    "portal:build": "next build portal",
+    "portal:start": "next start portal --port ${PORTAL_PORT:-3001}",
+    "portal:typecheck": "tsc --noEmit -p portal"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

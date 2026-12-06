@@ -33,6 +33,11 @@ export async function proxy(request: NextRequest) {
             return NextResponse.next();
         }
 
+        // Business portal → WA-AKG; the route checks its own shared secret (x-portal-secret)
+        if (pathname === "/api/internal/business/send") {
+            return NextResponse.next();
+        }
+
         // Check for API key in header
         const apiKey = request.headers.get("x-api-key");
         if (apiKey) {

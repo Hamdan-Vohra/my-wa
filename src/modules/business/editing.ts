@@ -9,6 +9,7 @@ import { syncBusinessSlots } from "./booking/engine";
 import { windowEnd } from "./booking/slots";
 import { samePhone } from "./whatsapp/format";
 import { invalidateSessionRuntime } from "./whatsapp/runtime";
+import { syncPortalAccountsQuietly } from "./portal/accounts";
 
 /*
  * Editing a client and its businesses after setup. Only fields that are safe to change on a live business:
@@ -62,6 +63,7 @@ export async function updateTenant(tenantId: string, patch: TenantPatch) {
             }
         }
         await tdb.auditLog.create({ data: { actor: "ADMIN", action: "UPDATE_OWNER", entity: "tenant", entityId: tenant.id, data: { ...owner } } });
+        await syncPortalAccountsQuietly(tenant.id);
     }
     invalidateSessionRuntime(); // pause/resume reaches the bot immediately
     return { tenant: updated, owner };
@@ -247,6 +249,7 @@ export async function updateBusiness(businessId: string, patch: BusinessPatch, u
     }
     invalidateSessionRuntime(business.tenantSession.waSessionId);
     invalidateSessionRuntime(target.waSessionId);
+    if (staff) await syncPortalAccountsQuietly(tenant.id);
 
     // ── slots: courts switched on or a longer window need new slots; a shorter window drops free ones ──
     const status = control.status ?? business.status;

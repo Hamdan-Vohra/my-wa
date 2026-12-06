@@ -110,9 +110,15 @@ describe("toMinutes", () => {
 describe("control migrations", () => {
     it("adds run input and step order in 0002", () => {
         const m = loadMigrations("control");
-        assert.deepEqual(m.map((x) => x.version), [1, 2]);
+        assert.deepEqual(m.map((x) => x.version).slice(0, 2), [1, 2]);
         assert.match(m[1].sql, /provisioning_runs[\s\S]+ADD COLUMN `input` JSON/);
         assert.match(m[1].sql, /provisioning_steps[\s\S]+ADD COLUMN `position`/);
+    });
+
+    it("adds the portal tables in 0003", () => {
+        const m = loadMigrations("control");
+        assert.deepEqual(m.map((x) => x.version), [1, 2, 3]);
+        for (const t of ["portal_accounts", "portal_login_codes", "portal_sessions"]) assert.match(m[2].sql, new RegExp(`CREATE TABLE \`${t}\``));
     });
 });
 

@@ -31,6 +31,7 @@ All of these are optional. With everything empty, it works out of the box using 
 | `BUSINESS_TENANT_USER_HOST` | `%` | Host part of tenant MySQL users (`'t_x'@'%'`) |
 | `BUSINESS_TENANT_CONNECTION_LIMIT` | `5` | Connections per tenant |
 | `BUSINESS_TENANT_CLIENT_CACHE` | `50` | Max tenant connections kept open at once |
+| `PORTAL_INTERNAL_SECRET` | empty (off) | Shared secret for the business portal's private send endpoint (≥ 32 chars). See §7c |
 | `BUSINESS_MEDIA_DIR` | `data/business` | Where customers' payment screenshots are saved (`<dir>/<tenant>/proofs/`). Not served publicly. In Docker it's inside the `app_data` volume |
 
 ---
@@ -247,6 +248,53 @@ API (all SUPERADMIN, also usable with the `x-api-key` header):
 
 ---
 
+## 7c. Business portal (owners and staff)
+
+A separate web app where each client's owner and staff log in to see their own business only. It runs as
+its own Docker service (`portal`, port `PORTAL_PORT`, default 3001). It has **no access** to WA-AKG's database,
+admin users or WhatsApp sessions. It sends WhatsApp messages only through WA-AKG's private endpoint, using
+a shared secret.
+
+**Setup (once)**
+1. In `.env`:
+   - Set `PORTAL_INTERNAL_SECRET` to a long random value (`openssl rand -base64 32`). Both containers read it.
+   - Make sure `ENCRYPTION_KEY` is set. The portal needs it to open tenant databases and does **not** fall
+     back to `AUTH_SECRET`.
+2. `docker compose up -d --build`. This starts `wa-akg-portal` next to the app, and the app adds the portal
+   tables to the control database on start.
+3. Put it behind https, e.g. `portal.yourdomain.com` → `127.0.0.1:3001` in your reverse proxy (pass
+   `X-Forwarded-Proto` and `X-Forwarded-Host`).
+
+**Who can log in:** every phone on a business's staff list (Business page → Staff, and the client's
+owner phone). Logins are created automatically after setup, after staff edits, and every hour. Removing
+someone from the staff list ends their access at once.
+
+**Logging in:**
+- The user enters their WhatsApp number and gets a 6-digit code from the venue's own bot number. The code
+  expires after 5 minutes and allows 5 tries.
+- Once logged in, they can set a **password** on *My account*. It's for when the bot number is offline.
+  5 wrong passwords lock the account for 15 minutes.
+- Sessions last 7 days. Under *My account → Devices*, users can log out one device or all of them.
+
+**What each role sees**
+
+| | Owner | Manager | Reception |
+|---|---|---|---|
+| Overview, bookings | ✓ | ✓ | ✓ |
+| Approve payments | ✓ | if allowed | if allowed |
+| Customers, chats, analytics, revenue | ✓ | ✓ | – |
+| Staff & settings | ✓ | – | – |
+
+**Available now (6a):** login, roles, today's overview (bookings, revenue, payments to check, chats, new
+customers, next bookings) and the account page.
+
+**Next:** bookings grid and list (6b), customers and chats (6c), analytics (6d).
+
+**Local development:** `npm run portal:dev` (port 3001). Set `BUSINESS_DATABASE_URL`, `ENCRYPTION_KEY`,
+`WA_AKG_INTERNAL_URL=http://localhost:3000` and `PORTAL_INTERNAL_SECRET` in the shell.
+
+---
+
 ## 8. Changing a business schema (developers)
 
 Never edit a migration file that has already been applied. The runner checks each file's checksum and stops with `Migration X was modified after being applied`.
@@ -276,7 +324,7 @@ For the control database, use `prisma/business/control.prisma`, `wa_akg_business
 docker run -d --name biz-test -e MYSQL_ROOT_PASSWORD=testpw -p 127.0.0.1:33309:3306 mysql:8.0
 BUSINESS_TEST_MYSQL_URL="mysql://root:testpw@127.0.0.1:33309/mysql" \
   npx tsx --test --test-force-exit src/lib/__tests__/business-booking-db.test.ts src/lib/__tests__/business-whatsapp-db.test.ts \
-  src/lib/__tests__/business-editing-db.test.ts
+  src/lib/__tests__/business-editing-db.test.ts src/lib/__tests__/business-portal-db.test.ts
 docker rm -f biz-test
 ```
 

@@ -21,6 +21,7 @@ export { addBusinessRequestSchema, createTenantRequestSchema, firstIssue } from 
 import { seedSportsBooking } from "./types/sports-booking/seed";
 import { syncBusinessSlots } from "./booking/engine";
 import { invalidateSessionRuntime } from "./whatsapp/runtime";
+import { syncPortalAccountsQuietly } from "./portal/accounts";
 
 /*
  * Phase 3: "automate in one go" (docs/BUSINESS_AUTOMATION_PLAN.md §6).
@@ -112,7 +113,7 @@ function businessSteps(tenantId: string, run: { id?: string }, b: BusinessInput,
             key: "seed_business",
             run: async () => {
                 if (!businessId) throw new Error("Business was not created");
-                return seedSportsBooking(await tenantDb(tenantId), {
+                const seeded = await seedSportsBooking(await tenantDb(tenantId), {
                     businessId,
                     businessName: b.name,
                     phone: b.phone,
@@ -121,6 +122,8 @@ function businessSteps(tenantId: string, run: { id?: string }, b: BusinessInput,
                     ownerName: owner.name,
                     ownerPhone: owner.phone,
                 }, b.config);
+                await syncPortalAccountsQuietly(tenantId); // owner can log in to the portal
+                return seeded;
             },
         },
         {

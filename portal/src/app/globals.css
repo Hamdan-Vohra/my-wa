@@ -1,0 +1,4 @@
+/* Same theme as WA-AKG; Tailwind also scans the shared UI components. */
+@import "../../../src/app/globals.css";
+@source "../../../src/components/ui";
+@source "../";

@@ -39,8 +39,8 @@ export function controlDbName(): string {
 }
 
 export function tenantUrl(dbName: string, dbUser: string, password: string): string {
-    const admin = new URL(adminUrl());
-    const hostPort = process.env.BUSINESS_TENANT_DB_HOST || admin.host;
+    // The portal has no admin URL: it sets BUSINESS_TENANT_DB_HOST
+    const hostPort = process.env.BUSINESS_TENANT_DB_HOST || new URL(adminUrl()).host;
     const limit = Number(process.env.BUSINESS_TENANT_CONNECTION_LIMIT || 5);
     const u = new URL(`mysql://${hostPort}`);
     u.username = encodeURIComponent(dbUser);

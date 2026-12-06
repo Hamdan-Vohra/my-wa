@@ -10,6 +10,7 @@ npm-debug.log*
 
 # Build artifacts
 .next
+portal/.next
 out
 
 # Source control / logs
@@ -26,10 +27,12 @@ fix_test.js
 .env.local
 .env.production
 .env.*.local
+.env.*
 
 # Docker
 .dockerignore
 Dockerfile
+Dockerfile.*
 docker-compose*.yml
 
 # OS

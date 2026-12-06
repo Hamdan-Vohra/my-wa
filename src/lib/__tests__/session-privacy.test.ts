@@ -54,9 +54,22 @@ describe("session data privacy", () => {
             ...MESSAGING_GROUPS,
             // management / non-session routes
             "auth", "docs", "notifications", "profile", "sessions", "settings", "system", "user", "users", "business",
+            // business portal → WA-AKG (shared secret, sends only; checked below)
+            "internal",
         ]);
         const groups = fs.readdirSync(apiDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
         const unknown = groups.filter((g) => !known.has(g));
         assert.deepEqual(unknown, [], `classify new API groups in session-privacy.test.ts: ${unknown.join(", ")}`);
+    });
+
+    it("internal routes require the portal secret and never read WA-AKG's raw data", () => {
+        const dir = path.join(apiDir, "internal");
+        const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && e.name === "route.ts");
+        assert.ok(files.length > 0);
+        for (const f of files) {
+            const src = fs.readFileSync(path.join(f.parentPath, f.name), "utf8");
+            assert.match(src, /checkInternalSecret\(/, `${f.parentPath}: must check x-portal-secret`);
+            assert.doesNotMatch(src, /@\/lib\/prisma/, `${f.parentPath}: must not touch the wa_akg database`);
+        }
     });
 });

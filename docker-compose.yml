@@ -50,12 +50,41 @@ services:
       - BUSINESS_DB_ADMIN_URL=${BUSINESS_DB_ADMIN_URL:-}
       - BUSINESS_DATABASE_URL=${BUSINESS_DATABASE_URL:-}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      # Business portal → WA-AKG private send endpoint (empty = portal can't send login codes)
+      - PORTAL_INTERNAL_SECRET=${PORTAL_INTERNAL_SECRET:-}
     depends_on:
       db:
         condition: service_healthy
     volumes:
       - app_data:/app/data
       - uploads_data:/app/uploads
+
+  # Business portal for owners and staff (plan §19). No access to WA-AKG's database or WhatsApp sessions.
+  portal:
+    build:
+      context: .
+      dockerfile: Dockerfile.portal
+    container_name: wa-akg-portal
+    restart: always
+    ports:
+      - "127.0.0.1:${PORTAL_PORT:-3001}:3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - HOSTNAME=0.0.0.0
+      - TZ=${TZ:-Asia/Jakarta}
+      # Control DB (accounts, sessions) and tenant DBs (credentials decrypted with ENCRYPTION_KEY)
+      - BUSINESS_DATABASE_URL=${PORTAL_CONTROL_DATABASE_URL:-mysql://root:${MYSQL_ROOT_PASSWORD}@db:3306/wa_akg_business}
+      - BUSINESS_TENANT_DB_HOST=db:3306
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - WA_AKG_INTERNAL_URL=http://app:3000
+      - PORTAL_INTERNAL_SECRET=${PORTAL_INTERNAL_SECRET:-}
+      - PORTAL_COOKIE_SECURE=${PORTAL_COOKIE_SECURE:-auto}
+    depends_on:
+      db:
+        condition: service_healthy
+      app:
+        condition: service_started
 
 volumes:
   mysql_data:
