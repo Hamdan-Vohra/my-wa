@@ -1,7 +1,7 @@
 import { sessionConnectionRooms } from "@/lib/socket-rooms";
 import makeWASocket, {
-    DisconnectReason,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     WASocket,
     ConnectionState
@@ -20,8 +20,41 @@ import { SESSION_MODE } from "@/lib/session-access";
 import { antispam } from "./antispam";
 import { logger } from "@/lib/logger";
 import { isInteractiveContent, handleInteractiveMessageDispatch } from "./interactive";
+import { classifyDisconnect } from "./reconnect";
 
-const MAX_RECONNECT_ATTEMPTS = 3;
+/**
+ * Resolve the WhatsApp Web client version dynamically.
+ * `fetchLatestBaileysVersion` only tracks the Baileys repo and can trail the
+ * live client version, which makes WhatsApp close the handshake with
+ * 405/428 "Connection Failure" before any QR is emitted. Prefer the version
+ * WhatsApp Web itself serves, and only fall back when that fetch fails.
+ * Neither helper throws: they return `{ version, isLatest, error }`.
+ * (Upstream v1.7.1-hotfix.1, mrifqidaffaaditya/WA-AKG@67acb95.)
+ */
+async function resolveWaWebVersion(): Promise<[number, number, number] | undefined> {
+    let lastGood: [number, number, number] | undefined;
+    for (const fetchVersion of [fetchLatestWaWebVersion, fetchLatestBaileysVersion]) {
+        try {
+            const { version, isLatest, error } = await fetchVersion();
+            if (version) lastGood = version as [number, number, number];
+            if (error) logger.warn("Instance", `WA version fetch failed: ${String(error)}`);
+            if (isLatest) return version as [number, number, number];
+        } catch (e) {
+            logger.warn("Instance", "WA version fetch threw", e);
+        }
+    }
+    return lastGood;
+}
+
+// Tests replace these with a fake WhatsApp socket (see whatsapp-instance-db.test.ts)
+let socketFactory: typeof makeWASocket = makeWASocket;
+let versionResolver: () => Promise<[number, number, number] | undefined> = resolveWaWebVersion;
+
+/** Tests only: swap the socket factory and version lookup; call without arguments to restore. */
+export function setSocketFactoryForTests(factory?: typeof makeWASocket, resolver?: () => Promise<[number, number, number] | undefined>) {
+    socketFactory = factory ?? makeWASocket;
+    versionResolver = resolver ?? resolveWaWebVersion;
+}
 
 export class WhatsAppInstance {
     socket: WASocket | null = null;
@@ -39,6 +72,16 @@ export class WhatsAppInstance {
 
     isStopped: boolean = false;
     private reconnectCount: number = 0;
+    /*
+     * One WhatsApp connection per session at any time. Every new socket gets a new generation; events
+     * from an older socket (one we replaced or ended) are ignored. Two live sockets with the same login
+     * make WhatsApp cut both again and again, and it ends up logging the device out.
+     */
+    private generation = 0;
+    private initPromise: Promise<void> | null = null;
+    private reconnectTimer: NodeJS.Timeout | null = null;
+    /** Live creds of the current socket: creds.me is set once the device is linked. */
+    private creds: { me?: { id?: string } } | null = null;
     /** Called when instance auto-stops or logs out — lets manager remove it from Map */
     onRemovedFromManager: (() => void) | null = null;
 
@@ -48,7 +91,55 @@ export class WhatsAppInstance {
         this.io = io;
     }
 
-    async init() {
+    /**
+     * Connect. Concurrent calls (a Start click while a retry is starting) share one attempt.
+     * Any previous socket is ended first, and a pending scheduled retry is cancelled.
+     */
+    init(): Promise<void> {
+        this.initPromise ??= this.connect().finally(() => {
+            this.initPromise = null;
+        });
+        return this.initPromise;
+    }
+
+    private clearReconnectTimer() {
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+    }
+
+    /** End the current socket; its late events are ignored because the generation moves on. */
+    private dropSocket() {
+        this.generation++;
+        const old = this.socket;
+        this.socket = null;
+        if (old) {
+            try {
+                old.end(undefined);
+            } catch { /* already closed */ }
+        }
+    }
+
+    private scheduleReconnect(delayMs: number) {
+        this.clearReconnectTimer();
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.isStopped) return;
+            this.init().catch((e) => {
+                // e.g. database briefly unreachable: count it as a failed attempt and keep going
+                logger.error("Instance", `Reconnect of ${this.sessionId} failed to start: ${e instanceof Error ? e.message : e}`);
+                this.reconnectCount++;
+                const next = classifyDisconnect(undefined, !!this.creds?.me?.id, this.reconnectCount);
+                if (next.action === "retry") this.scheduleReconnect(next.delayMs);
+            });
+        }, delayMs);
+    }
+
+    private async connect() {
+        this.clearReconnectTimer();
+        this.dropSocket();
+        const gen = this.generation;
+        const current = () => gen === this.generation;
+
         const sessionData = await prisma.session.findUnique({
             where: { sessionId: this.sessionId },
             include: { botConfig: true }
@@ -63,10 +154,13 @@ export class WhatsAppInstance {
         const botConfig = (sessionData as any)?.botConfig;
 
         const { state, saveCreds } = await usePrismaAuthState(this.sessionId);
-        const { version } = await fetchLatestBaileysVersion();
+        const version = await versionResolver();
+        // Stopped, or replaced by a newer attempt, while we were loading
+        if (!current() || this.isStopped) return;
+        this.creds = state.creds as { me?: { id?: string } };
 
-        this.socket = makeWASocket({
-            version,
+        this.socket = socketFactory({
+            ...(version ? { version } : {}),
             logger: pino({ level: process.env.BAILEYS_LOG_LEVEL || "error" }) as any,
             printQRInTerminal: false,
             auth: {
@@ -118,9 +212,12 @@ export class WhatsAppInstance {
             bindContactSync(this.socket, this.sessionId);
         }
 
-        this.socket.ev.on("creds.update", saveCreds);
+        this.socket.ev.on("creds.update", () => {
+            if (current()) void saveCreds();
+        });
 
         this.socket.ev.on("connection.update", async (update) => {
+            if (!current()) return; // a socket we already replaced
             await this.handleConnectionUpdate(update);
         });
     }
@@ -145,17 +242,40 @@ export class WhatsAppInstance {
             }
 
             if (connection === "close") {
-                const code = (lastDisconnect?.error as any)?.output?.statusCode;
-                const isLoggedOut = code === DisconnectReason.loggedOut;
+                const err = lastDisconnect?.error as { output?: { statusCode?: number }; message?: string } | undefined;
+                const code = err?.output?.statusCode;
 
-                if (isLoggedOut) {
-                    // Logged out: stop permanently, remove from memory
-                    this.status = "LOGGED_OUT";
+                if (this.isStopped) {
+                    // Explicitly stopped: preserve creds for restart
+                    this.clearReconnectTimer();
+                    this.status = "STOPPED";
                     this.socket = null;
+                    this.reconnectCount = 0;
+                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "STOPPED", qr: null });
+
+                    await prisma.session.update({
+                        where: { sessionId: this.sessionId },
+                        data: { status: "STOPPED", qr: null }
+                    }).catch(() => {});
+                    logger.warn("Instance", `Session ${this.sessionId} stopped. Credentials preserved.`);
+
+                    // Remove from memory manager
+                    const { waManager } = require("./manager");
+                    waManager.removeInstance(this.sessionId);
+                    return;
+                }
+
+                const decision = classifyDisconnect(code, !!this.creds?.me?.id, this.reconnectCount + 1, err?.message);
+
+                if (decision.action === "logged_out") {
+                    // Logged out: stop permanently, remove from memory
+                    this.clearReconnectTimer();
+                    this.dropSocket();
+                    this.status = "LOGGED_OUT";
                     this.config = {};
                     this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "LOGGED_OUT", qr: null });
 
-                    logger.info("Instance", `Session ${this.sessionId} logged out. Deleting credentials...`);
+                    logger.info("Instance", `Session ${this.sessionId} logged out (${decision.reason}). Deleting credentials...`);
                     try {
                         await prisma.$transaction([
                             prisma.session.update({
@@ -174,62 +294,43 @@ export class WhatsAppInstance {
                     return;
                 }
 
-                if (this.isStopped) {
-                    // Explicitly stopped: preserve creds for restart
+                if (decision.action === "stop") {
+                    // Retrying can't help (or would fight another connection): keep creds, wait for a manual Start
+                    this.clearReconnectTimer();
+                    this.dropSocket();
                     this.status = "STOPPED";
-                    this.socket = null;
                     this.reconnectCount = 0;
+                    this.isStopped = true;
                     this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "STOPPED", qr: null });
-
                     await prisma.session.update({
                         where: { sessionId: this.sessionId },
                         data: { status: "STOPPED", qr: null }
                     }).catch(() => {});
-                    logger.warn("Instance", `Session ${this.sessionId} stopped. Credentials preserved.`);
-
-                    // Remove from memory manager
-                    const { waManager } = require("./manager");
-                    waManager.removeInstance(this.sessionId);
+                    logger.error("Instance", `Session ${this.sessionId} stopped: ${decision.reason}`);
+                    this.onRemovedFromManager?.();
                     return;
                 }
 
-                // Unexpected disconnect: retry with limit
-                this.reconnectCount++;
-                const remaining = MAX_RECONNECT_ATTEMPTS - this.reconnectCount + 1;
-
-                if (remaining > 0) {
-                    this.status = "DISCONNECTED";
-                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "DISCONNECTED", qr: null });
-                    await prisma.session.update({
-                        where: { sessionId: this.sessionId },
-                        data: { status: "DISCONNECTED", qr: null }
-                    }).catch(() => {});
-
-                    logger.warn("Instance",
-                        `Session ${this.sessionId} disconnected. Reconnecting (${this.reconnectCount}/${MAX_RECONNECT_ATTEMPTS})...`
-                    );
-                    setTimeout(() => {
-                        if (!this.isStopped) this.init();
-                    }, 3000);
-                } else {
-                    // Max retries exceeded — auto-stop
-                    this.status = "STOPPED";
-                    this.socket = null;
-                    this.reconnectCount = 0;
-                    this.isStopped = true; // prevent further retries
-                    this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "STOPPED", qr: null });
-
-                    await prisma.session.update({
-                        where: { sessionId: this.sessionId },
-                        data: { status: "STOPPED", qr: null }
-                    }).catch(() => {});
-                    logger.error("Instance",
-                        `Session ${this.sessionId} max reconnects (${MAX_RECONNECT_ATTEMPTS}) reached. Auto-stopped.`
-                    );
-
-                    // Remove from memory manager
-                    this.onRemovedFromManager?.();
+                if (decision.action === "restart_now") {
+                    logger.info("Instance", `Session ${this.sessionId}: ${decision.reason}, reconnecting now`);
+                    this.scheduleReconnect(500);
+                    return;
                 }
+
+                // Network-type drop: keep trying with growing gaps. Schedule before any await, so a Start
+                // click that arrives meanwhile cancels this retry instead of racing it.
+                this.reconnectCount++;
+                this.socket = null;
+                this.status = "DISCONNECTED";
+                this.scheduleReconnect(decision.delayMs);
+                logger.warn("Instance",
+                    `Session ${this.sessionId} disconnected (${decision.reason}). Reconnect attempt ${this.reconnectCount} in ${Math.round(decision.delayMs / 1000)}s`
+                );
+                this.io?.to(sessionConnectionRooms(this.sessionId)).emit("connection.update", { status: "DISCONNECTED", qr: null });
+                await prisma.session.update({
+                    where: { sessionId: this.sessionId },
+                    data: { status: "DISCONNECTED", qr: null }
+                }).catch(() => {});
             }
 
             if (connection === "open") {
@@ -300,8 +401,8 @@ export class WhatsAppInstance {
     /** Clean shutdown without triggering reconnect */
     async shutdown() {
         this.isStopped = true;
-        this.socket?.end(undefined);
-        this.socket = null;
+        this.clearReconnectTimer();
+        this.dropSocket();
         this.reconnectCount = 0;
     }
 }

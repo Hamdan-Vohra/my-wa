@@ -1,3 +1,17 @@
+## [Unreleased] - session reliability (2026-12-06)
+
+### Fixed
+- **Sessions stopped for good after a short drop**: a session with a saved login now keeps reconnecting with growing gaps (5 s, 10 s, 30 s, 1 min, 2 min, then every 5 min) instead of giving up after 3 tries 3 s apart. It stops only when retrying can't help: logged out (401, login deleted as before), forbidden (403), or connection replaced (440: the same login connected elsewhere). A session still waiting for its first QR scan stops when the QR expires or after 3 failed tries, as before. Rules in `src/modules/whatsapp/reconnect.ts`.
+- **Two connections with the same login**: pressing Start (or an automatic restart) while a retry was pending opened a second socket without closing the first; WhatsApp then cut both repeatedly and could log the device out. `WhatsAppInstance.init()` now shares one attempt between concurrent calls, ends the previous socket first, cancels a pending retry, and ignores events from replaced sockets. A late close event from an old socket can no longer remove a freshly started instance from the manager.
+- **Disconnect reasons are logged**, e.g. `disconnected (428 connection closed). Reconnect attempt 2 in 10s` or `stopped: 440 connection replaced: …`.
+
+## [v1.7.1-hotfix.1] - 2026-12-01 (applied 2026-12-06)
+
+Upstream hotfix ([mrifqidaffaaditya/WA-AKG@67acb95](https://github.com/mrifqidaffaaditya/WA-AKG/releases/tag/v1.7.1-hotfix.1)), applied by hand because `instance.ts` has local business-mode changes.
+
+### Fixed
+- **Baileys 405 `Connection Failure` / Sessions Not Connecting**: `src/modules/whatsapp/instance.ts` takes the client version from `fetchLatestWaWebVersion()` (what WhatsApp Web serves) and falls back to `fetchLatestBaileysVersion()` only when that fails. Before, a failed GitHub lookup silently used the version bundled in Baileys (2.3000.1043857760 here), which WhatsApp rejects as `client_too_old`. The version is re-resolved on every reconnect and passed to `makeWASocket` only when resolved.
+
 ## [v1.7.1] - 2026-11-23
 
 WA-AKG v1.7.1 is a comprehensive feature and maintenance release delivering complete multi-format broadcast capabilities (media, documents, voice notes, and interactive buttons), recipient CSV/TXT contact importing with Excel-compatible templates, Baileys onWhatsApp recipient verification, dynamic auto-reply URL evaluations, configurable sticker background removal API, interactive button delivery fixes in direct chats, and critical UI/UX improvements across the live chat and dashboard.
